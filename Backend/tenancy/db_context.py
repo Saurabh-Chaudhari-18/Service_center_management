@@ -70,9 +70,16 @@ def allow_tenant_branches(branch_ids, using="default"):
 
 
 def row_level_security_enforced(using="default"):
-    """False when the database role ignores row-level-security policies."""
+    """False when row-level security cannot protect this connection.
+
+    Either the role ignores the policies, or a transaction pooler (Neon's
+    "-pooler" hosts) can swap the server connection that holds the tenant
+    context, which would expose one user's branches to another.
+    """
     connection = connections[using]
     if connection.vendor != "postgresql":
+        return False
+    if "-pooler." in str(connection.settings_dict.get("HOST", "")):
         return False
     with connection.cursor() as cursor:
         cursor.execute(

@@ -64,7 +64,7 @@ class ReadinessCheckView(APIView):
         checks['tenant_isolation'] = {
             'ok': isolated or settings.DEBUG,
             'required': not settings.DEBUG,
-            'detail': 'The database role must not be a superuser or have BYPASSRLS.',
+            'detail': 'Needs a role without SUPERUSER or BYPASSRLS, on a direct (not pooled) host.',
         }
         try:
             cache.set('readiness-probe', 'ok', 5)

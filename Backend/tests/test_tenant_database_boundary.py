@@ -1,6 +1,7 @@
 import importlib
 from unittest import skipUnless
 
+import pytest
 from django.apps import apps
 from django.db import connection
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
@@ -135,3 +136,10 @@ def test_owner_can_create_branch_under_row_level_security(auth_client, org):
     }, format="json")
     assert response.status_code == 201, response.data
     assert NotificationTemplate.objects.filter(branch_id=response.data["id"]).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL only")
+def test_pooled_host_is_reported_as_not_isolated(monkeypatch):
+    monkeypatch.setitem(connection.settings_dict, "HOST", "ep-x-pooler.aws.neon.tech")
+    assert row_level_security_enforced() is False

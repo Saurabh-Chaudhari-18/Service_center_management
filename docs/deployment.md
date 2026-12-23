@@ -32,6 +32,22 @@ audit. Do not invent a default branch: the migration intentionally stops on
 unresolved ownership rather than exposing data to the wrong tenant. Fresh
 installations can proceed directly to `migrate`.
 
+### Tenant isolation on Neon
+
+Neon's owner role has `BYPASSRLS`, so an app connected as the owner has no
+database-level tenant isolation. Use a separate runtime role:
+
+1. Run `psql "$OWNER_DATABASE_URL" -f deploy/postgres/managed-app-role.sql`. This
+   only adds the `scm_app` role and its grants.
+2. Reset the `scm_app` password in the Neon console.
+3. Set `MIGRATION_DATABASE_URL` to the owner's URL.
+4. Set `DATABASE_URL` to the `scm_app` URL on the **direct** host, without
+   `-pooler`. The tenant context lives on the database connection, and the pooler
+   shares connections between users.
+5. Check that `/api/readyz/` reports `tenant_isolation` as ok.
+
+To undo, set `DATABASE_URL` back to its previous value.
+
 ### Build the backend image
 
 ```bash

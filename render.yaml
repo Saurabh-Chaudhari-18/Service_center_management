@@ -6,7 +6,12 @@ services:
     dockerfilePath: ./Backend/Dockerfile
     dockerContext: ./Backend
     envVars:
+      # Restricted role on the DIRECT host. Neon's "-pooler" host would mix up
+      # tenant contexts between users.
       - key: DATABASE_URL
+        sync: false
+      # Table owner, used only to run migrations at startup.
+      - key: MIGRATION_DATABASE_URL
         sync: false
       - key: SECRET_KEY
         generateValue: true
