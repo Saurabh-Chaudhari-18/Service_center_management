@@ -31,6 +31,10 @@ class InvoiceService:
             # Fallback if reportlab not installed
             return InvoiceService._generate_text_invoice(invoice)
 
+        def money(amount):
+            # The built-in PDF fonts have no rupee sign and print a black box.
+            return format_indian_currency(amount).replace('₹', 'Rs. ')
+
         buffer = BytesIO()
         doc = SimpleDocTemplate(
             buffer,
@@ -142,8 +146,8 @@ class InvoiceService:
                 item.hsn_sac_code or '-',
                 str(item.quantity),
                 item.unit,
-                format_indian_currency(item.unit_price),
-                format_indian_currency(item.amount),
+                money(item.unit_price),
+                money(item.amount),
             ])
         
         items_table = Table(item_data, colWidths=[
@@ -163,22 +167,22 @@ class InvoiceService:
         
         # Totals
         totals_data = [
-            ['Subtotal:', format_indian_currency(invoice.subtotal)],
+            ['Subtotal:', money(invoice.subtotal)],
         ]
         
         if invoice.is_interstate:
-            totals_data.append([f'IGST ({invoice.line_items.first().gst_rate}%):', format_indian_currency(invoice.igst_total)])
+            totals_data.append([f'IGST ({invoice.line_items.first().gst_rate}%):', money(invoice.igst_total)])
         else:
             cgst_rate = invoice.line_items.first().cgst_rate if invoice.line_items.exists() else Decimal('9')
-            totals_data.append([f'CGST ({cgst_rate}%):', format_indian_currency(invoice.cgst_total)])
-            totals_data.append([f'SGST ({cgst_rate}%):', format_indian_currency(invoice.sgst_total)])
+            totals_data.append([f'CGST ({cgst_rate}%):', money(invoice.cgst_total)])
+            totals_data.append([f'SGST ({cgst_rate}%):', money(invoice.sgst_total)])
         
         if invoice.discount_amount > 0:
-            totals_data.append(['Discount:', f'-{format_indian_currency(invoice.discount_amount)}'])
+            totals_data.append(['Discount:', f'-{money(invoice.discount_amount)}'])
         
-        totals_data.append(['Total:', format_indian_currency(invoice.total_amount)])
-        totals_data.append(['Paid:', format_indian_currency(invoice.paid_amount)])
-        totals_data.append(['Balance Due:', format_indian_currency(invoice.balance_due)])
+        totals_data.append(['Total:', money(invoice.total_amount)])
+        totals_data.append(['Paid:', money(invoice.paid_amount)])
+        totals_data.append(['Balance Due:', money(invoice.balance_due)])
         
         totals_table = Table(totals_data, colWidths=[doc.width*0.7, doc.width*0.3])
         totals_table.setStyle(TableStyle([
@@ -190,6 +194,23 @@ class InvoiceService:
         ]))
         elements.append(totals_table)
         elements.append(Spacer(1, 10*mm))
+
+        from billing.upi import build_upi_link
+        upi_link = build_upi_link(invoice)
+        if upi_link:
+            from xml.sax.saxutils import escape
+            from reportlab.graphics.barcode.qr import QrCodeWidget
+            from reportlab.graphics.shapes import Drawing
+            qr = Drawing(35*mm, 35*mm)
+            qr.add(QrCodeWidget(upi_link, barLevel='M', barWidth=35*mm, barHeight=35*mm))
+            upi_table = Table([[qr, Paragraph(
+                f"<b>Scan to pay {money(invoice.balance_due)}</b><br/>"
+                f"Use any UPI app<br/>UPI ID: {escape(branch.effective_upi_id)}",
+                styles['Normal'],
+            )]], colWidths=[40*mm, doc.width - 40*mm])
+            upi_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
+            elements.append(upi_table)
+            elements.append(Spacer(1, 5*mm))
         
         # Terms & Conditions
         if invoice.terms_and_conditions:

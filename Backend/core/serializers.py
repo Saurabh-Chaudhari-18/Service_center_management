@@ -8,6 +8,14 @@ from django.db import transaction
 from core.models import Organization, Branch, User, Role, UserSession, RolePermission
 
 
+def _validate_upi_id(value):
+    """A mistyped UPI ID would print a QR code that fails or pays someone else."""
+    from core.utils import is_valid_upi_id
+    if value and not is_valid_upi_id(value):
+        raise serializers.ValidationError('Enter a valid UPI ID, for example name@okbank.')
+    return value
+
+
 class OrganizationSerializer(serializers.ModelSerializer):
     """Serializer for Organization model."""
     branches_count = serializers.SerializerMethodField()
@@ -25,6 +33,9 @@ class OrganizationSerializer(serializers.ModelSerializer):
             'is_active', 'branches_count', 'users_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_upi_id(self, value):
+        return _validate_upi_id(value)
 
     def get_branches_count(self, obj) -> int:
         return obj.branches.filter(is_active=True).count()
@@ -55,6 +66,9 @@ class OrganizationCreateSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
+
+    def validate_upi_id(self, value):
+        return _validate_upi_id(value)
 
     @transaction.atomic
     def create(self, validated_data):
@@ -121,7 +135,7 @@ class BranchSerializer(serializers.ModelSerializer):
             
             # Edit fields
             'bank_name', 'bank_account_number', 'bank_ifsc', 'bank_branch',
-            'upi_id', 'authorized_signatory',
+            'upi_id', 'upi_qr_enabled', 'authorized_signatory',
             
             # Resolved fields
             'effective_bank_name', 'effective_bank_account_number',
@@ -142,6 +156,9 @@ class BranchSerializer(serializers.ModelSerializer):
     def get_users_count(self, obj) -> int:
         return obj.users.filter(is_active=True).count()
 
+    def validate_upi_id(self, value):
+        return _validate_upi_id(value)
+
     def validate_gstin(self, value):
         """Validate and extract state code from GSTIN."""
         from core.utils import validate_gstin
@@ -160,8 +177,29 @@ class BranchSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({
                     'state_code': f"State code must match GSTIN prefix ({gstin_state})."
                 })
-        
+
+        if 'upi_qr_enabled' in data or 'upi_id' in data:
+            self._require_upi_id_for_qr(data)
+
         return data
+
+    def _require_upi_id_for_qr(self, data):
+        from core.utils import is_valid_upi_id
+        if not data.get('upi_qr_enabled', getattr(self.instance, 'upi_qr_enabled', False)):
+            return
+        if self.instance:
+            organization = self.instance.organization
+        else:
+            request = self.context.get('request')
+            organization = getattr(getattr(request, 'user', None), 'organization', None)
+        upi_id = (
+            data.get('upi_id', getattr(self.instance, 'upi_id', ''))
+            or getattr(organization, 'upi_id', '')
+        )
+        if not is_valid_upi_id(upi_id):
+            raise serializers.ValidationError({
+                'upi_id': 'Enter a UPI ID, or turn off the UPI QR code.'
+            })
 
     def create(self, validated_data):
         # Set organization from request user's organization

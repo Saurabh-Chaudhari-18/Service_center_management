@@ -110,6 +110,12 @@ export function InvoiceTemplate({
   customShopName,
 }: InvoiceTemplateProps) {
   const branch = branchDetails || invoice.branch_details;
+  // Payment details always belong to the branch that issued the invoice, and are
+  // left out when not set up: a customer could pay a placeholder account.
+  const payee = invoice.branch_details;
+  const hasBank = Boolean(payee?.effective_bank_account_number && payee?.effective_bank_ifsc);
+  const upi = invoice.upi_payment;
+  const hasPaymentDetails = hasBank || Boolean(upi);
 
   // Shop name: custom override → branch name → organization name → fallback
   const shopName =
@@ -388,7 +394,7 @@ export function InvoiceTemplate({
           <div className="print:break-inside-avoid text-black">
             <div className="grid grid-cols-2 gap-4 mb-4 print:gap-2 print:mb-2">
               {/* Terms & Conditions */}
-              <div className="border-2 border-black text-black">
+              <div className={`border-2 border-black text-black ${hasPaymentDetails ? "" : "col-span-2"}`}>
                 <div className="bg-white px-3 py-1.5 border-b-2 border-black print:px-2 print:py-1 text-black">
                   <h3 className="text-sm font-bold uppercase tracking-wide print:text-sm text-black">
                     Terms & Conditions
@@ -414,35 +420,48 @@ export function InvoiceTemplate({
                 </div>
               </div>
 
-              {/* Bank Details */}
-              <div className="border-2 border-black text-black">
-                <div className="bg-white px-3 py-1.5 border-b-2 border-black print:px-2 print:py-1">
-                  <h3 className="text-sm font-bold uppercase tracking-wide print:text-sm text-black">
-                    Bank Details
-                  </h3>
+              {/* Payment Details */}
+              {hasPaymentDetails && (
+                <div className="border-2 border-black text-black">
+                  <div className="bg-white px-3 py-1.5 border-b-2 border-black print:px-2 print:py-1">
+                    <h3 className="text-sm font-bold uppercase tracking-wide print:text-sm text-black">
+                      {hasBank ? "Bank Details" : "Payment"}
+                    </h3>
+                  </div>
+                  <div className="p-3 flex justify-between gap-3 text-xs print:p-2 print:text-xs text-black">
+                    {hasBank && (
+                      <div className="space-y-1 print:space-y-0">
+                        {payee?.effective_bank_name && (
+                          <p>
+                            <span className="font-semibold">Bank:</span> {payee.effective_bank_name}
+                          </p>
+                        )}
+                        <p>
+                          <span className="font-semibold">A/c Name:</span> {payee?.name}
+                        </p>
+                        <p>
+                          <span className="font-semibold">A/c No:</span>{" "}
+                          {payee?.effective_bank_account_number}
+                        </p>
+                        <p>
+                          <span className="font-semibold">IFSC:</span> {payee?.effective_bank_ifsc}
+                          {payee?.effective_bank_branch ? ` (${payee.effective_bank_branch})` : ""}
+                        </p>
+                      </div>
+                    )}
+                    {upi && (
+                      <div className="shrink-0 mx-auto text-center">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={upi.qr} alt="UPI payment QR code" className="w-28 h-28 mx-auto" />
+                        <p className="font-bold">
+                          Scan to pay ₹{Number(invoice.balance_due).toFixed(2)}
+                        </p>
+                        <p>{payee?.effective_upi_id}</p>
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <div className="p-3 text-xs space-y-1 print:p-2 print:text-xs print:space-y-0 text-black">
-                  <p className="text-[#000000]">
-                    <span className="font-semibold text-black">Bank:</span>{" "}
-                    {invoice.branch_details?.effective_bank_name || "HDFC Bank"}
-                  </p>
-                  <p className="text-[#000000]">
-                    <span className="font-semibold text-black">A/c Name:</span>{" "}
-                    {invoice.branch_details?.name || "Shivangi Infotech"}
-                  </p>
-                  <p className="text-[#000000]">
-                    <span className="font-semibold text-black">A/c No:</span>{" "}
-                    {invoice.branch_details?.effective_bank_account_number || "50200012345678"}
-                  </p>
-                  <p className="text-[#000000]">
-                    <span className="font-semibold text-black">IFSC:</span>{" "}
-                    {invoice.branch_details?.effective_bank_ifsc || "HDFC0000123"}
-                    {invoice.branch_details?.effective_bank_branch
-                      ? ` (${invoice.branch_details.effective_bank_branch})`
-                      : ""}
-                  </p>
-                </div>
-              </div>
+              )}
             </div>
 
             {/* ============================================= */}

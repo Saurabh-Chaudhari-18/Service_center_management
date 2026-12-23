@@ -97,6 +97,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
         source='created_by.get_full_name', read_only=True
     )
     place_of_supply = serializers.SerializerMethodField()
+    upi_payment = serializers.SerializerMethodField()
     
     class Meta:
         model = Invoice
@@ -111,7 +112,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             'status', 'status_display', 'paid_amount', 'balance_due',
             'is_fully_paid', 'is_finalized', 'finalized_at', 'finalized_by_name',
             'notes', 'terms_and_conditions',
-            'line_items', 'payments',
+            'line_items', 'payments', 'upi_payment',
             'created_by', 'created_by_name', 'created_at', 'updated_at'
         ]
         read_only_fields = [
@@ -124,6 +125,11 @@ class InvoiceSerializer(serializers.ModelSerializer):
     def get_place_of_supply(self, obj) -> str:
         from core.utils import format_place_of_supply
         return format_place_of_supply(obj.customer_state_code)
+
+    def get_upi_payment(self, obj) -> dict | None:
+        from billing.upi import build_upi_link, qr_svg_data_uri
+        link = build_upi_link(obj)
+        return {'link': link, 'qr': qr_svg_data_uri(link)} if link else None
 
     def get_branch_details(self, obj) -> dict:
         if not obj.branch:
