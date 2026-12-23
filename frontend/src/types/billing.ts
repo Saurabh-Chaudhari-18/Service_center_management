@@ -68,6 +68,8 @@ export interface Invoice extends BaseEntity {
   created_by: string;
   line_items?: InvoiceLineItem[];
   payments?: Payment[];
+  /** Null unless the invoice is finalized and unpaid, and its branch has the UPI QR turned on. */
+  upi_payment?: { link: string; qr: string } | null;
 }
 
 export interface CreditNote extends BaseEntity {

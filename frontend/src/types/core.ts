@@ -156,6 +156,7 @@ export interface Branch extends BaseEntity {
   bank_ifsc?: string;
   bank_branch?: string;
   upi_id?: string;
+  upi_qr_enabled?: boolean;
   authorized_signatory?: string;
   effective_bank_name?: string;
   effective_bank_account_number?: string;

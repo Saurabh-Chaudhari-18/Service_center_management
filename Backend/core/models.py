@@ -202,6 +202,11 @@ class Branch(TimeStampedModel):
         default='',
         help_text="Branch-specific UPI ID for payment QR codes (falls back to organization defaults if blank)"
     )
+    upi_qr_enabled = models.BooleanField(
+        default=False,
+        db_default=False,
+        help_text="Print a UPI payment QR code on this branch's invoices"
+    )
     authorized_signatory = models.CharField(
         max_length=255,
         blank=True,

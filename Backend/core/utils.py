@@ -7,6 +7,7 @@ from cryptography.fernet import Fernet
 from django.utils import timezone
 import base64
 import hashlib
+import re
 
 
 def get_encryption_key():
@@ -51,6 +52,11 @@ def decrypt_data(encrypted_data: str) -> str:
     f = Fernet(key)
     decrypted = f.decrypt(encrypted_data.encode())
     return decrypted.decode()
+
+
+def is_valid_upi_id(value):
+    """Check the shape of a UPI ID, such as name@okbank."""
+    return bool(re.fullmatch(r'[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9]{1,63}', value or ''))
 
 
 def get_current_financial_year():

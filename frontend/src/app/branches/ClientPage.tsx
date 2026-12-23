@@ -45,7 +45,8 @@ const branchSchema = z.object({
   bank_account_number: z.string().optional().or(z.literal("")),
   bank_ifsc: z.string().optional().or(z.literal("")),
   bank_branch: z.string().optional().or(z.literal("")),
-  upi_id: z.string().optional().or(z.literal("")),
+  upi_id: z.string().trim().optional().or(z.literal("")),
+  upi_qr_enabled: z.boolean().default(false),
   authorized_signatory: z.string().optional().or(z.literal("")),
 });
 
@@ -99,6 +100,7 @@ function BranchModal({ isOpen, onClose, branch }: BranchModalProps) {
           bank_ifsc: "",
           bank_branch: "",
           upi_id: "",
+          upi_qr_enabled: false,
           authorized_signatory: "",
         },
   });
@@ -165,6 +167,7 @@ function BranchModal({ isOpen, onClose, branch }: BranchModalProps) {
               bank_ifsc: "",
               bank_branch: "",
               upi_id: "",
+              upi_qr_enabled: false,
               authorized_signatory: "",
             },
       );
@@ -334,6 +337,13 @@ function BranchModal({ isOpen, onClose, branch }: BranchModalProps) {
             {...register("authorized_signatory")}
             error={errors.authorized_signatory?.message}
           />
+          <div className="col-span-1 md:col-span-2">
+            <Checkbox
+              label="Show UPI QR code on invoices"
+              description="Customers can scan it to pay the balance due. Needs a UPI ID."
+              {...register("upi_qr_enabled")}
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-6">
