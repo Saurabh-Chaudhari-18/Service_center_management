@@ -141,4 +141,10 @@ describe("Login page", () => {
       expect(screen.getByText(/password is required/i)).toBeInTheDocument();
     });
   });
+
+  it("does not offer shared demo logins", () => {
+    render(<LoginPage />);
+    expect(screen.queryByText(/demo/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /super admin/i })).not.toBeInTheDocument();
+  });
 });

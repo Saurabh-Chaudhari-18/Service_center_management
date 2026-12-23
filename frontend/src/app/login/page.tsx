@@ -12,11 +12,6 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
-  Crown,
-  BriefcaseBusiness,
-  Phone,
-  Calculator,
-  ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { Button, Input } from "@/components/ui";
@@ -32,19 +27,6 @@ const loginSchema = z.object({
 
 type LoginFormData = z.infer<typeof loginSchema>;
 
-const DEMO_ACCOUNTS: Array<{
-  label: string;
-  email: string;
-  icon: React.ElementType;
-}> = [
-  { label: "Owner", email: "demo-owner@scm.local", icon: Crown },
-  { label: "Manager", email: "demo-manager@scm.local", icon: BriefcaseBusiness },
-  { label: "Technician", email: "demo-tech@scm.local", icon: Wrench },
-  { label: "Receptionist", email: "demo-reception@scm.local", icon: Phone },
-  { label: "Accountant", email: "demo-accounts@scm.local", icon: Calculator },
-  { label: "Super Admin", email: "demo-superadmin@scm.local", icon: ShieldCheck },
-];
-
 // =====================================================
 // Login Page Component
 // =====================================================
@@ -54,12 +36,10 @@ export default function LoginPage() {
   const { login, isLoading } = useAuth();
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const showDemo = true; // Enabled for easy access during customer demos
 
   const {
     register,
     handleSubmit,
-    setValue,
     formState: { errors },
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
@@ -162,33 +142,6 @@ export default function LoginPage() {
               Sign In
             </Button>
           </form>
-
-          {/* Demo Credentials Info */}
-          {showDemo && (
-            <div className="mt-6 p-4 bg-neutral-50/80 rounded-xl border border-neutral-100">
-              <p className="text-xs font-semibold text-neutral-600 mb-2 text-center">
-                Quick Demo Login (Click to autofill)
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {DEMO_ACCOUNTS.map(({ label, email, icon: Icon }) => (
-                  <Button
-                    key={email}
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    leftIcon={<Icon className="h-4 w-4" />}
-                    onClick={() => {
-                      setValue("email", email);
-                      setValue("password", "demo12345");
-                    }}
-                    className="w-full justify-start rounded-lg text-xs shadow-sm"
-                  >
-                    {label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Footer with Build Info */}
