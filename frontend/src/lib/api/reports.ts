@@ -1,8 +1,12 @@
 /** Domain API service module. */
 import { apiGet, apiDownload } from "./client";
-import type { InventoryItem, PaginatedResponse, RevenueReportData, TechnicianProductivityData } from "@/types";
+import type { InventoryItem, PaginatedResponse, RevenueReportData, TechnicianProductivityData, TodayData } from "@/types";
 
 export const reportsApi = {
+  getToday: async (): Promise<TodayData> => {
+    return apiGet<TodayData>("/reports/today/");
+  },
+
   getRevenue: async (params: {
     from_date: string;
     to_date: string;

@@ -3,7 +3,14 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.authentication import SessionAuthentication
 
+from core.features import enforce_feature_access
 from tenancy.db_context import activate_tenant_context
+
+
+def begin_user_request(request, user):
+    """Limit the request to the user's branches and switched-on features."""
+    activate_tenant_context(user)
+    enforce_feature_access(request, user)
 
 
 class CookieJWTAuthentication(JWTAuthentication):
@@ -14,7 +21,7 @@ class CookieJWTAuthentication(JWTAuthentication):
         if header is not None:
             result = super().authenticate(request)
             if result:
-                activate_tenant_context(result[0])
+                begin_user_request(request, result[0])
             return result
 
         raw_token = request.COOKIES.get(settings.JWT_ACCESS_COOKIE_NAME)
@@ -23,7 +30,7 @@ class CookieJWTAuthentication(JWTAuthentication):
         self._validate_browser_origin(request)
         validated_token = self.get_validated_token(raw_token)
         user = self.get_user(validated_token)
-        activate_tenant_context(user)
+        begin_user_request(request, user)
         return user, validated_token
 
     @staticmethod
@@ -77,5 +84,5 @@ class TenantSessionAuthentication(SessionAuthentication):
     def authenticate(self, request):
         result = super().authenticate(request)
         if result:
-            activate_tenant_context(result[0])
+            begin_user_request(request, result[0])
         return result

@@ -166,7 +166,7 @@ export default function JobDetailPage() {
   const params = useParams();
   const router = useRouter();
   const jobId = params.id as string;
-  const { hasPermission, isRole, accessibleBranches, currentBranch } = useAuth();
+  const { hasPermission, isRole, hasFeature, accessibleBranches, currentBranch } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -261,7 +261,7 @@ export default function JobDetailPage() {
       isRole("OWNER", "SUPER_ADMIN"));
   const showOutsource =
     ["DIAGNOSIS", "APPROVED", "WAITING_FOR_PARTS", "REPAIR_IN_PROGRESS"].includes(job.status) &&
-    canEdit && isRole("OWNER", "MANAGER");
+    canEdit && isRole("OWNER", "MANAGER") && hasFeature("outsourcing");
   const hasAnyAction =
     showDeliver ||
     showUpdateStatus ||

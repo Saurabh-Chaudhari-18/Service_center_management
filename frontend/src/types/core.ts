@@ -210,6 +210,33 @@ export interface AuthUser extends User {
   accessible_branches: Branch[];
   current_branch?: Branch;
   permissions?: UserPermissions;
+  /** Switched-off features for each accessible branch, keyed by branch ID. */
+  disabled_features?: Record<string, string[]>;
+}
+
+export type FeatureScope = "ORGANIZATION" | "BRANCH" | "USER";
+
+export interface FeatureInfo {
+  key: string;
+  name: string;
+  description: string;
+  default: boolean;
+  requires: string | null;
+  per_user: boolean;
+}
+
+export interface FeatureTarget {
+  id: string;
+  name: string;
+  /** Only features set for this target; the wider setting applies to the rest. */
+  switches: Record<string, boolean>;
+}
+
+export interface FeatureSwitches {
+  features: FeatureInfo[];
+  organization: FeatureTarget;
+  branches: FeatureTarget[];
+  users: Array<FeatureTarget & { email: string; role: string }>;
 }
 
 // =====================================================

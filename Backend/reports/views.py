@@ -55,6 +55,12 @@ class ReportsViewSet(viewsets.ViewSet):
         return from_date, to_date
 
     @action(detail=False, methods=['get'])
+    def today(self, request):
+        """Late jobs, items to collect, today's money and money owed."""
+        from reports.today import build_today
+        return Response(build_today(request.user, self.get_accessible_branches()))
+
+    @action(detail=False, methods=['get'])
     def revenue(self, request):
         """
         Revenue report based on actual payments received.

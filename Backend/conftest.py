@@ -27,19 +27,20 @@ def _test_settings(settings):
 
 @pytest.fixture(autouse=True)
 def _tenant_context_for_forced_auth(monkeypatch):
-    """Make force_authenticate() enter the tenant context as real logins do.
+    """Make force_authenticate() apply the same limits as real logins.
 
-    Without this, tests using it would run with row-level security bypassed.
+    Without this, tests using it would run with row-level security bypassed and
+    every feature switched on.
     """
     from rest_framework.request import ForcedAuthentication
-    from tenancy.db_context import activate_tenant_context
+    from identity.authentication import begin_user_request
 
     original = ForcedAuthentication.authenticate
 
     def authenticate(self, request):
         result = original(self, request)
         if result and result[0]:
-            activate_tenant_context(result[0])
+            begin_user_request(request, result[0])
         return result
 
     monkeypatch.setattr(ForcedAuthentication, 'authenticate', authenticate)

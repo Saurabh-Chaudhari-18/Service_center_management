@@ -454,7 +454,7 @@ function EditInvoiceContent() {
   const router = useRouter();
   const params = useParams();
   const id = params?.id as string;
-  const { currentBranch, hasPermission } = useAuth();
+  const { currentBranch, hasPermission, hasFeature } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -503,7 +503,7 @@ function EditInvoiceContent() {
     queryKey: ["inventory-categories", selectedBranchId || currentBranch?.id],
     queryFn: () =>
       inventoryApi.listCategories(selectedBranchId || currentBranch?.id || ""),
-    enabled: !!(selectedBranchId || currentBranch?.id),
+    enabled: !!(selectedBranchId || currentBranch?.id) && hasFeature("inventory"),
   });
   const { data: itemsData } = useQuery({
     queryKey: ["inventory-items", selectedBranchId || currentBranch?.id],
@@ -511,7 +511,7 @@ function EditInvoiceContent() {
       inventoryApi.list({
         branch: selectedBranchId || currentBranch?.id || "",
       }),
-    enabled: !!(selectedBranchId || currentBranch?.id),
+    enabled: !!(selectedBranchId || currentBranch?.id) && hasFeature("inventory"),
   });
 
   const categories = categoriesData || [];

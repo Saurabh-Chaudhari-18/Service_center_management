@@ -65,7 +65,7 @@ interface BranchModalProps {
 function BranchModal({ isOpen, onClose, branch }: BranchModalProps) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const { refreshUser } = useAuth();
+  const { refreshUser, hasFeature } = useAuth();
   const isEditing = !!branch;
 
   const {
@@ -337,13 +337,15 @@ function BranchModal({ isOpen, onClose, branch }: BranchModalProps) {
             {...register("authorized_signatory")}
             error={errors.authorized_signatory?.message}
           />
-          <div className="col-span-1 md:col-span-2">
-            <Checkbox
-              label="Show UPI QR code on invoices"
-              description="Customers can scan it to pay the balance due. Needs a UPI ID."
-              {...register("upi_qr_enabled")}
-            />
-          </div>
+          {hasFeature("upi_qr", branch?.id) && (
+            <div className="col-span-1 md:col-span-2">
+              <Checkbox
+                label="Show UPI QR code on invoices"
+                description="Customers can scan it to pay the balance due. Needs a UPI ID."
+                {...register("upi_qr_enabled")}
+              />
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-6">

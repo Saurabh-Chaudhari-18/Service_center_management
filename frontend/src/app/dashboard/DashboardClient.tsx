@@ -412,7 +412,7 @@ function DashboardStats() {
 // =====================================================
 
 function RevenueTrendChart() {
-  const { currentBranch } = useAuth();
+  const { currentBranch, hasFeature } = useAuth();
   const [period, setPeriod] = useState<DatePeriod>("this_month");
   const [showPeriodMenu, setShowPeriodMenu] = useState(false);
 
@@ -523,9 +523,11 @@ function RevenueTrendChart() {
               ₹{(invoiceStats.total_invoiced || 0).toLocaleString("en-IN")}
             </span>
           </div>
-          <Link href="/reports" className="ml-auto text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline">
-            Statement →
-          </Link>
+          {hasFeature("reports") && (
+            <Link href="/reports" className="ml-auto text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline">
+              Statement →
+            </Link>
+          )}
         </div>
       )}
 
@@ -602,7 +604,7 @@ function RevenueTrendChart() {
 // =====================================================
 
 function NetProfitWidget() {
-  const { currentBranch } = useAuth();
+  const { currentBranch, hasFeature } = useAuth();
   const today = new Date();
   const from_date = format(startOfMonth(today), "yyyy-MM-dd");
   const to_date = format(today, "yyyy-MM-dd");
@@ -695,9 +697,11 @@ function NetProfitWidget() {
             </div>
           </div>
 
-          <Link href="/expenses" className="text-center text-xs text-violet-600 dark:text-violet-400 hover:underline">
-            Manage Expenses →
-          </Link>
+          {hasFeature("expenses") && (
+            <Link href="/expenses" className="text-center text-xs text-violet-600 dark:text-violet-400 hover:underline">
+              Manage Expenses →
+            </Link>
+          )}
         </div>
       )}
     </Card>
@@ -897,7 +901,7 @@ function RecentJobs() {
 // =====================================================
 
 function QuickActions() {
-  const { hasPermission, isRole } = useAuth();
+  const { hasPermission, isRole, hasFeature } = useAuth();
 
   const actions = [
     {
@@ -926,7 +930,7 @@ function QuickActions() {
       icon: <TrendingUp className="w-5 h-5" />,
       href: "/reports",
       iconClass: "bg-primary-100 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300",
-      visible: hasPermission("canViewReports"),
+      visible: hasPermission("canViewReports") && hasFeature("reports"),
     },
     {
       label: "New Pickup",

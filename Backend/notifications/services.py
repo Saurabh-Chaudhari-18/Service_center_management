@@ -10,6 +10,7 @@ from django.conf import settings
 from django.core.mail import EmailMessage
 from django.db import transaction
 from django.template.loader import render_to_string
+from core.features import branch_has_feature
 from notifications.models import (
     NotificationLog, NotificationTemplate, NotificationType,
     NotificationChannel, InternalAlert
@@ -234,9 +235,14 @@ class NotificationService:
             channels_to_try = [NotificationChannel.EMAIL] if recipient_email else []
         else:
             channels_to_try = []
-            if customer and branch.whatsapp_enabled and customer.whatsapp_enabled:
+            # Delivery needs the OTP, so it is sent even when messages are off.
+            may_message = customer and (
+                notification_type == NotificationType.DELIVERY_OTP
+                or branch_has_feature(branch, 'customer_messages')
+            )
+            if may_message and branch.whatsapp_enabled and customer.whatsapp_enabled:
                 channels_to_try.append(NotificationChannel.WHATSAPP)
-            if customer and branch.sms_enabled and customer.sms_enabled:
+            if may_message and branch.sms_enabled and customer.sms_enabled:
                 channels_to_try.append(NotificationChannel.SMS)
             if recipient_email:
                 channels_to_try.append(NotificationChannel.EMAIL)

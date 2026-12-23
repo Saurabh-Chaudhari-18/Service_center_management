@@ -8,6 +8,7 @@
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import * as navigation from "next/navigation";
 import { QueryClientProvider } from "@tanstack/react-query";
 
 import { AuthProvider, useAuth, ProtectedRoute } from "@/context/AuthContext";
@@ -378,5 +379,71 @@ describe("ProtectedRoute", () => {
       expect(screen.getByTestId("custom-fallback")).toBeInTheDocument(),
     );
     expect(screen.queryByTestId("children")).not.toBeInTheDocument();
+  });
+});
+
+// ── hasFeature ───────────────────────────────────────────────────────────────
+
+describe("features switched off by the Super Admin", () => {
+  function FeatureProbe() {
+    const { user, hasFeature, hasPermission } = useAuth();
+    if (!user) return null;
+    return (
+      <span data-testid="result">
+        {[hasFeature("gst"), hasFeature("today_screen"), hasFeature("inventory"), hasPermission("canViewInventory")].join()}
+      </span>
+    );
+  }
+
+  beforeEach(() => {
+    vi.mocked(authApi.getMyBranches).mockResolvedValue([mockBranch]);
+  });
+
+  it("uses the current branch's features and hides the matching permissions", async () => {
+    vi.mocked(authApi.getMe).mockResolvedValue({
+      ...mockUser("OWNER"),
+      disabled_features: { [mockBranch.id]: ["inventory"], "branch-2": ["gst"] },
+    });
+    render(<FeatureProbe />, { wrapper: Wrapper });
+    expect(await screen.findByText("true,true,false,false")).toBeInTheDocument();
+  });
+
+  it("keeps existing features on, and new ones off, when none are listed", async () => {
+    vi.mocked(authApi.getMe).mockResolvedValue(mockUser("OWNER"));
+    render(<FeatureProbe />, { wrapper: Wrapper });
+    expect(await screen.findByText("true,false,true,true")).toBeInTheDocument();
+  });
+
+  it("always keeps everything on for the Super Admin", async () => {
+    vi.mocked(authApi.getMe).mockResolvedValue({
+      ...mockUser("SUPER_ADMIN"),
+      disabled_features: { [mockBranch.id]: ["gst"] },
+    });
+    render(<FeatureProbe />, { wrapper: Wrapper });
+    expect(await screen.findByText("true,true,true,true")).toBeInTheDocument();
+  });
+
+  it("restores the chosen branch when the server supplies the user on page load", async () => {
+    const second = { ...mockBranch, id: "branch-2", name: "Second" };
+    vi.mocked(authApi.getMe).mockClear();
+    vi.mocked(authApi.getMyBranches).mockResolvedValue([mockBranch, second]);
+    vi.mocked(tokenManager.getCurrentBranchId).mockReturnValueOnce("branch-2");
+    function BranchProbe() {
+      return <span>{useAuth().currentBranch?.name ?? "none"}</span>;
+    }
+    render(<AuthProvider initialUser={mockUser("OWNER")}><BranchProbe /></AuthProvider>);
+    expect(await screen.findByText("Second")).toBeInTheDocument();
+    expect(authApi.getMe).not.toHaveBeenCalled();
+  });
+
+  it("blocks a switched-off page opened by its address", async () => {
+    vi.spyOn(navigation, "usePathname").mockReturnValue("/gst/returns");
+    vi.mocked(authApi.getMe).mockResolvedValue({
+      ...mockUser("OWNER"), disabled_features: { [mockBranch.id]: ["gst"] },
+    });
+    render(<ProtectedRoute><p>GST page</p></ProtectedRoute>, { wrapper: Wrapper });
+    expect(await screen.findByText("Not in your plan")).toBeInTheDocument();
+    expect(screen.queryByText("GST page")).not.toBeInTheDocument();
+    vi.restoreAllMocks();
   });
 });

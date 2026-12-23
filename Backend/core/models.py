@@ -669,6 +669,35 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
         return self.role == Role.ACCOUNTANT
 
 
+class FeatureSwitch(TimeStampedModel):
+    """
+    Turns one feature from core.features on or off for a business, branch or login.
+
+    Set by the platform owner. No row means the wider setting applies.
+    """
+    class Scope(models.TextChoices):
+        ORGANIZATION = 'ORGANIZATION', 'Business'
+        BRANCH = 'BRANCH', 'Branch'
+        USER = 'USER', 'Login'
+
+    feature = models.CharField(max_length=50)
+    scope = models.CharField(max_length=20, choices=Scope.choices)
+    target_id = models.UUIDField(help_text="ID of the organization, branch or user")
+    enabled = models.BooleanField()
+    updated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='+')
+
+    class Meta:
+        ordering = ['feature']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['scope', 'target_id', 'feature'], name='unique_feature_switch',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.feature} {'on' if self.enabled else 'off'} for {self.scope} {self.target_id}"
+
+
 class UserSession(TimeStampedModel):
     """Track user sessions for security auditing."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

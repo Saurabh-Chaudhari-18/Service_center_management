@@ -38,7 +38,10 @@ import {
   ExternalLink,
   ClipboardCheck,
   CalendarClock,
+  Sunrise,
+  ToggleRight,
 } from "lucide-react";
+import { featureForRoute } from "@/lib/features";
 import type { UserRole } from "@/types";
 import { ROLE_PERMISSIONS } from "@/types";
 import { CommandPalette } from "../CommandPalette";
@@ -61,7 +64,9 @@ interface NavItem {
 
 const navigationItems: NavItem[] = [
   { name: "Dashboard",     href: "/dashboard",     icon: LayoutDashboard, permission: "canViewDashboard" },
+  { name: "Today",         href: "/today",         icon: Sunrise,         permission: "canViewReports" },
   { name: "Organizations", href: "/organizations", icon: Building2,       roles: ["SUPER_ADMIN"] },
+  { name: "Feature Control", href: "/features",    icon: ToggleRight,     roles: ["SUPER_ADMIN"] },
   { name: "Job Cards",     href: "/jobs",          icon: FileText,        permission: "canViewJobCards" },
   { name: "Work Schedule", href: "/schedule",      icon: CalendarClock,   permission: "canViewJobCards" },
   { name: "Outsourcing",    href: "/outsourcing",   icon: ExternalLink,    roles: ["OWNER", "MANAGER"] },
@@ -124,7 +129,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const { toast } = useToast();
-  const { user, currentBranch, accessibleBranches, switchBranch, logout, hasPermission, isRole, gstEnabled } = useAuth();
+  const { user, currentBranch, accessibleBranches, switchBranch, logout, hasPermission, isRole, hasFeature, gstEnabled } = useAuth();
   const [branchMenuOpen, setBranchMenuOpen] = React.useState(false);
   const { close: closeMobile } = useMobileSidebar();
 
@@ -146,7 +151,13 @@ export function Sidebar() {
     setExpandedItems(prev => ({ ...prev, [name]: !prev[name] }));
   };
 
+  const inPlan = (item: NavItem) => {
+    const feature = featureForRoute(item.href);
+    return !feature || hasFeature(feature);
+  };
+
   const visibleNavItems = navigationItems.filter((item) => {
+    if (!inPlan(item)) return false;
     if (item.permission) return hasPermission(item.permission);
     if (item.roles)      return isRole(...item.roles);
     return true;
@@ -156,6 +167,7 @@ export function Sidebar() {
       ...item,
       children: item.children.filter((child) => {
         if (child.gstOnly && !gstEnabled) return false;
+        if (!inPlan(child)) return false;
         if (child.permission && !hasPermission(child.permission)) return false;
         if (child.roles && !isRole(...child.roles)) return false;
         return true;

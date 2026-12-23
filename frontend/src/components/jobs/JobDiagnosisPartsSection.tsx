@@ -391,12 +391,13 @@ export function JobDiagnosisPartsSection({
   onRemovePart,
   onPartChange,
 }: JobDiagnosisPartsSectionProps) {
-  const { currentBranch } = useAuth();
+  const { currentBranch, hasFeature } = useAuth();
   const branchId = currentBranch?.id ?? "";
 
   const { data: inventoryData, isLoading: isLoadingInventory } = useQuery({
     queryKey: ["inventory-items-diagnosis"],
     queryFn: () => inventoryApi.list({ limit: 200 }),
+    enabled: hasFeature("inventory"),
   });
 
   const inventoryItems: InventoryItem[] = useMemo(
