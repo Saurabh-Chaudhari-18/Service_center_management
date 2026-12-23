@@ -2,9 +2,12 @@
 Billing serializers for invoices and payments.
 """
 
+from copy import copy
+
 from rest_framework import serializers
 from django.db import transaction
 from django.db.models import Sum
+from billing.application import BillingWorkflowService
 from billing.models import (
     Invoice, InvoiceLineItem, Payment, CreditNote,
     InvoiceStatus, PaymentMethod, InvoiceEditHistory, InvoiceEditType
@@ -302,16 +305,11 @@ class InvoiceCreateSerializer(serializers.ModelSerializer):
                 )
                 
                 # Direct sales deduction for new item added during creation
-                if new_item.inventory_item and not new_item.job_part_usage:
-                    try:
-                        new_item.inventory_item.deduct_stock(
-                            quantity=new_item.quantity,
-                            reason=f"Added to new Invoice {invoice.invoice_number}",
-                            user=request.user if request else None
-                        )
-                    except Exception as e:
-                        from rest_framework.exceptions import ValidationError
-                        raise ValidationError(f"Insufficient stock for {new_item.inventory_item.name}. {str(e)}")
+                BillingWorkflowService.change_line_stock(
+                    new_item, -new_item.quantity,
+                    f"Added to new Invoice {invoice.invoice_number}",
+                    request.user if request else None,
+                )
                 
                 added_details.append(f"{new_item.description} (x{new_item.quantity})")
 
@@ -384,13 +382,16 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance, validated_data):
         line_items_data = validated_data.pop('line_items', None)
-        
+        instance = BillingWorkflowService.lock_editable(instance.pk)
+        old_total = str(instance.total_amount)
+
         # Update invoice fields
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
         
         request = self.context.get('request')
+        user = request.user if request else None
         changes = []
         
         if validated_data:
@@ -418,6 +419,7 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
                     # Track pricing/quantity changes
                     old_price = item.unit_price
                     old_qty = item.quantity
+                    old_line = copy(item)
                     
                     # Update fields
                     for field in ['item_type', 'description', 'hsn_sac_code', 
@@ -434,25 +436,23 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
                         
                     item.save()
                     
-                    if old_qty != item.quantity and item.inventory_item and not item.job_part_usage:
-                        qty_diff = item.quantity - old_qty
-                        try:
-                            if qty_diff > 0:
-                                item.inventory_item.deduct_stock(
-                                    quantity=qty_diff,
-                                    reason=f"Increased quantity on Invoice {instance.invoice_number}",
-                                    user=request.user if request else None
-                                )
-                            elif qty_diff < 0:
-                                item.inventory_item.add_stock(
-                                    quantity=abs(qty_diff),
-                                    reason=f"Decreased quantity on Invoice {instance.invoice_number}",
-                                    user=request.user if request else None
-                                )
-                        except Exception as e:
-                            from rest_framework.exceptions import ValidationError
-                            raise ValidationError(f"Insufficient stock for {item.inventory_item.name}. {str(e)}")
-                    
+                    stock_reason = f"Line item changed on Invoice {instance.invoice_number}"
+                    if (
+                        old_line.inventory_item_id == item.inventory_item_id
+                        and old_line.job_part_usage_id == item.job_part_usage_id
+                    ):
+                        BillingWorkflowService.change_line_stock(
+                            item, old_qty - item.quantity, stock_reason, user
+                        )
+                    else:
+                        # The part itself was swapped: return the old, take the new.
+                        BillingWorkflowService.change_line_stock(
+                            old_line, old_qty, stock_reason, user
+                        )
+                        BillingWorkflowService.change_line_stock(
+                            item, -item.quantity, stock_reason, user
+                        )
+
                     if old_price != item.unit_price or old_qty != item.quantity:
                         updated_details.append(f"Changed {item.description} (₹{old_price} x {old_qty} → ₹{item.unit_price} x {item.quantity})")
                 else:
@@ -466,17 +466,11 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
                     )
                     
                     # Direct sales deduction for new item added during edit
-                    if new_item.inventory_item and not new_item.job_part_usage:
-                        try:
-                            new_item.inventory_item.deduct_stock(
-                                quantity=new_item.quantity,
-                                reason=f"Added to existing Invoice {instance.invoice_number}",
-                                user=request.user if request else None
-                            )
-                        except Exception as e:
-                            from rest_framework.exceptions import ValidationError
-                            raise ValidationError(f"Insufficient stock for {new_item.inventory_item.name}. {str(e)}")
-                            
+                    BillingWorkflowService.change_line_stock(
+                        new_item, -new_item.quantity,
+                        f"Added to existing Invoice {instance.invoice_number}", user,
+                    )
+
                     added_details.append(f"Added {new_item.description} (₹{new_item.unit_price} x {new_item.quantity})")
             
             # Delete items not in provided list (if any were provided)
@@ -485,13 +479,10 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
                 deleted_item = existing_items[item_id_to_delete]
                 
                 # Restore stock if direct sale
-                if deleted_item.inventory_item and not deleted_item.job_part_usage:
-                    deleted_item.inventory_item.add_stock(
-                        quantity=deleted_item.quantity,
-                        reason=f"Removed from Invoice {instance.invoice_number}",
-                        user=request.user if request else None
-                    )
-                    
+                BillingWorkflowService.change_line_stock(
+                    deleted_item, deleted_item.quantity,
+                    f"Removed from Invoice {instance.invoice_number}", user,
+                )
                 removed_details.append(f"Removed {deleted_item.description}")
                 deleted_item.delete()
 
@@ -500,9 +491,6 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
                 all_line_item_changes = added_details + updated_details + removed_details
                 changes.append("Line items modified: " + " | ".join(all_line_item_changes))
 
-        # Snapshot old totals for edit history
-        old_total = str(instance.total_amount)
-        
         # Clear Django's prefetch cache so calculate_totals() queries the DB
         # for the current line items instead of using the stale prefetch data
         # (the viewset queryset uses prefetch_related('line_items')).
@@ -510,8 +498,7 @@ class InvoiceUpdateSerializer(serializers.ModelSerializer):
             instance._prefetched_objects_cache.pop('line_items', None)
         
         # Recalculate totals
-        instance.calculate_totals()
-        instance.save()
+        BillingWorkflowService.recalculate(instance)
         
         InvoiceEditHistory.objects.create(
             invoice=instance,

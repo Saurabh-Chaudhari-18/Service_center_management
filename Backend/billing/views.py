@@ -16,6 +16,7 @@ from decimal import Decimal
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 
+from billing.application import BillingWorkflowService
 from billing.models import (
     Invoice, InvoiceLineItem, Payment, CreditNote,
     InvoiceStatus, PaymentMethod, InvoiceEditHistory, InvoiceEditType
@@ -121,34 +122,13 @@ class InvoiceViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         """Add a line item to an invoice."""
         invoice = self.get_object()
 
-        if invoice.is_finalized:
-            raise ValidationError('Cannot modify a finalized invoice.')
-
         serializer = AddLineItemSerializer(
             data=request.data,
             context={'request': request, 'invoice': invoice},
         )
         serializer.is_valid(raise_exception=True)
-
-        line_item = InvoiceLineItem.objects.create(
-            invoice=invoice,
-            **serializer.validated_data
-        )
-
-        invoice.calculate_totals()
-        invoice.save()
-
-        # Log edit history
-        InvoiceEditHistory.objects.create(
-            invoice=invoice,
-            edited_by=request.user,
-            edit_type=InvoiceEditType.LINE_ITEM_ADDED,
-            summary=f'Added: {line_item.description} (\u20b9{line_item.amount})',
-            new_values={
-                'description': line_item.description,
-                'amount': str(line_item.amount),
-                'quantity': line_item.quantity,
-            }
+        line_item = BillingWorkflowService.add_line_item(
+            invoice.pk, serializer.validated_data, request.user
         )
 
         return Response(
@@ -165,30 +145,7 @@ class InvoiceViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         invoice = self.get_object()
         
         try:
-            line_item = invoice.line_items.get(pk=item_id)
-            desc = line_item.description
-            amount = str(line_item.amount)
-            # Restore stock if direct sale
-            if line_item.inventory_item and not line_item.job_part_usage:
-                line_item.inventory_item.add_stock(
-                    quantity=line_item.quantity,
-                    reason=f"Line item removed from Invoice {invoice.invoice_number}",
-                    user=request.user
-                )
-
-            line_item.delete()
-            invoice.calculate_totals()
-            invoice.save()
-            
-            # Log edit history
-            InvoiceEditHistory.objects.create(
-                invoice=invoice,
-                edited_by=request.user,
-                edit_type=InvoiceEditType.LINE_ITEM_REMOVED,
-                summary=f'Removed: {desc} (\u20b9{amount})',
-                old_values={'description': desc, 'amount': amount}
-            )
-            
+            BillingWorkflowService.remove_line_item(invoice.pk, item_id, request.user)
             return Response({'message': 'Line item removed.'})
         except InvoiceLineItem.DoesNotExist:
             raise NotFound('Line item not found.')
@@ -299,39 +256,11 @@ class InvoiceViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         """Cancel an invoice."""
         invoice = self.get_object()
         
-        if invoice.paid_amount > Decimal('0'):
-            raise ValidationError('Cannot cancel invoice with payments. Create a credit note instead.')
-
         reason = request.data.get('reason', '')
         if not reason:
             raise ValidationError('Cancellation reason is required.')
-        
-        # Restore stock for all direct sale line items
-        for item in invoice.line_items.all():
-            if item.inventory_item and not item.job_part_usage:
-                item.inventory_item.add_stock(
-                    quantity=item.quantity,
-                    reason=f"Invoice {invoice.invoice_number} cancelled",
-                    user=request.user
-                )
+        BillingWorkflowService.cancel(invoice.pk, reason, request.user)
 
-        invoice.status = InvoiceStatus.CANCELLED
-        invoice.notes = f"{invoice.notes}\n\nCANCELLED: {reason}"
-        invoice.save()
-        
-        # Log to audit
-        from audit.services import AuditLogService
-        AuditLogService.log(
-            user=request.user,
-            action='INVOICE_CANCELLED',
-            model_name='Invoice',
-            object_id=str(invoice.pk),
-            details={
-                'invoice_number': invoice.invoice_number,
-                'reason': reason,
-            }
-        )
-        
         return Response({'message': 'Invoice cancelled.'})
 
     @action(detail=False, methods=['get'])

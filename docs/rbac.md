@@ -74,8 +74,10 @@ Role must be `SUPER_ADMIN`, `OWNER`, `MANAGER`, or `ACCOUNTANT`.
 
 ### `CanManageJobs`
 - **GET**: requires `canViewJobCards`
-- **POST**: requires `canCreateJobCards`
-- **PUT/PATCH**: requires `canEditJobCards`
+- **Create (POST to the collection)**: requires `canCreateJobCards`
+- **PUT/PATCH and lifecycle actions** (status, notes, photos, delivery): requires `canEditJobCards`
+- **Assign technician**: owners and managers only
+- **Status updates**: technicians cannot set Estimate Shared, Customer Approved, Customer Rejected, Outsourced or Delivered; receptionists cannot set Outsourced or Delivered. Those steps use their own actions, so delivery always needs an OTP or signature.
 
 ### `CanManageBilling`
 - **GET**: requires `canViewBilling`

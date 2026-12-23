@@ -28,6 +28,7 @@ from core.permissions import (
     IsOwnerOrManager
 )
 from core.models import Role
+from tenancy.db_context import allow_tenant_branches
 from core.exceptions import InsufficientInventory, ProtectedResourceError
 from core.pagination import OptionalPageSizePagination
 
@@ -337,6 +338,13 @@ class StockTransferViewSet(viewsets.ModelViewSet):
     filterset_fields = ['status', 'from_branch', 'to_branch']
     ordering = ['-created_at']
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        # A transfer touches stock in both branches, but staff may belong to only
+        # one. Let the database show the other side of transfers they can access.
+        partners = self.get_queryset().order_by().values_list('from_branch_id', 'to_branch_id')
+        allow_tenant_branches({pk for pair in partners for pk in pair})
+
     def perform_destroy(self, instance):
         raise ValidationError('Stock transfers are permanent inventory records. Cancel a pending transfer instead.')
 
@@ -359,8 +367,9 @@ class StockTransferViewSet(viewsets.ModelViewSet):
         from audit.services import AuditLogService
         AuditLogService.log_create(self.request.user, serializer.instance, request=self.request)
 
-    @action(detail=True, methods=['post'])
-    def dispatch(self, request, pk=None):
+    # Not named dispatch(): that would replace the view's own request handler.
+    @action(detail=True, methods=['post'], url_path='dispatch', url_name='dispatch')
+    def send(self, request, pk=None):
         """Reserve stock at the source branch and send the transfer."""
         transfer = self.get_object()
         if transfer.status != 'PENDING':

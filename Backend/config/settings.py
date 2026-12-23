@@ -225,9 +225,10 @@ CORS_ALLOWED_ORIGINS = env.list('CORS_ALLOWED_ORIGINS', default=[
     'http://127.0.0.1:3000',
     'https://service-center-management.vercel.app',
 ])
-# When True, allow any https://*.vercel.app origin (preview + production on vercel.app).
-# For stricter production, set False and list exact origins in CORS_ALLOWED_ORIGINS only.
-CORS_ALLOW_VERCEL = env.bool('CORS_ALLOW_VERCEL', default=True)
+# When True, trust EVERY https://*.vercel.app origin with credentialed requests.
+# Anyone can deploy to vercel.app, so never enable this with real customer data.
+# List exact origins (including preview URLs) in CORS_ALLOWED_ORIGINS instead.
+CORS_ALLOW_VERCEL = env.bool('CORS_ALLOW_VERCEL', default=False)
 CORS_ALLOWED_ORIGIN_REGEXES = []
 if CORS_ALLOW_VERCEL:
     CORS_ALLOWED_ORIGIN_REGEXES = [
@@ -270,6 +271,14 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 # Media files (intake photos, documents)
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
+
+# Local uploads are served by core.media through expiring signed links.
+STORAGES = {
+    'default': {'BACKEND': 'core.media.SignedMediaStorage'},
+    'staticfiles': {
+        'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage',
+    },
+}
 
 # -----------------------------------------------------------------------
 # Media storage — S3-compatible (AWS S3, MinIO, Cloudflare R2).

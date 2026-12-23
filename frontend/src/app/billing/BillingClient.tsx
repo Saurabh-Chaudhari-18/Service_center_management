@@ -818,16 +818,19 @@ function BillingContent() {
                     >
                       Full View
                     </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      leftIcon={<Edit className="h-4 w-4" />}
-                      onClick={() =>
-                        router.push(`/billing/${selectedInvoice.id}/edit`)
-                      }
-                    >
-                      Edit
-                    </Button>
+                    {!selectedInvoice.is_finalized &&
+                      selectedInvoice.status !== "CANCELLED" && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          leftIcon={<Edit className="h-4 w-4" />}
+                          onClick={() =>
+                            router.push(`/billing/${selectedInvoice.id}/edit`)
+                          }
+                        >
+                          Edit
+                        </Button>
+                      )}
                   </>
                 }
                 footer={

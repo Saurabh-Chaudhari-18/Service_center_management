@@ -215,7 +215,7 @@ def apply_diagnosis(job, validated_data: dict, user) -> dict:
     Apply diagnosis data to a job card.
     Raises ValueError if the job is terminal and the user is not an OWNER.
     """
-    if job.is_terminal_status() and user.role != Role.OWNER:
+    if job.is_repair_closed() and user.role != Role.OWNER:
         raise ValueError('Cannot modify a completed job.')
 
     with transaction.atomic():

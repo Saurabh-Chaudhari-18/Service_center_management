@@ -1,5 +1,6 @@
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTestQueryClient, mockAuthValue } from "../test-utils";
@@ -41,6 +42,8 @@ vi.mock("@/components/billing/InvoiceTemplate", () => ({
   InvoiceTemplate: () => null,
 }));
 
+const mockFinalize = vi.fn((..._args: unknown[]) => Promise.resolve({}));
+
 const mockGetInvoice = vi.fn((..._args: unknown[]) =>
   Promise.resolve<Invoice>({
     id: "inv-1",
@@ -81,6 +84,7 @@ const mockGetInvoice = vi.fn((..._args: unknown[]) =>
 vi.mock("@/lib/api", () => ({
   billingApi: {
     getInvoice: (...args: unknown[]) => mockGetInvoice(...args),
+    finalizeInvoice: (...args: unknown[]) => mockFinalize(...args),
     getPayments: vi.fn(() => Promise.resolve([])),
     getEditHistory: vi.fn(() => Promise.resolve([])),
     recordPayment: vi.fn(() => Promise.resolve({})),
@@ -170,5 +174,23 @@ describe("Invoice detail page (billing/[id]) — regression tests", () => {
     await waitFor(() => {
       expect(mockGetInvoice).toHaveBeenCalledWith("inv-1");
     });
+  });
+});
+
+describe("Invoice detail page (billing/[id]) — finalizing", () => {
+  it("finalizes only after confirmation", async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole("button", { name: "Finalize" }));
+    expect(mockFinalize).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Finalize Invoice" }));
+    await waitFor(() => expect(mockFinalize).toHaveBeenCalledWith("inv-1"));
+  });
+
+  it("does not offer Finalize on a finalized invoice", async () => {
+    const draft = await mockGetInvoice();
+    mockGetInvoice.mockResolvedValueOnce({ ...draft, is_finalized: true });
+    renderPage();
+    await screen.findByRole("heading", { name: "Invoice INV-TEST-001" });
+    expect(screen.queryByRole("button", { name: "Finalize" })).not.toBeInTheDocument();
   });
 });

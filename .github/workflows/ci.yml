@@ -45,7 +45,8 @@ jobs:
     env:
       SECRET_KEY: ci-only-secret-key-with-more-than-fifty-random-characters-123456789
       ENCRYPTION_KEY: ${{ secrets.CI_ENCRYPTION_KEY || 'dGVzdC1lbmNyeXB0aW9uLWtleS1ub3QtZm9yLXByb2Q=' }}
-      DATABASE_URL: postgres://test_user:test_password@localhost:5432/test_db
+      # A restricted role, as in production: superusers bypass row-level security.
+      DATABASE_URL: postgres://scm_app:test_password@localhost:5432/test_db
       REDIS_URL: redis://localhost:6379/0
       DEBUG: "False"
       ALLOWED_HOSTS: "localhost,127.0.0.1"
@@ -62,6 +63,14 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Create restricted database role
+        working-directory: .
+        env:
+          PGPASSWORD: test_password
+        run: |
+          psql -h localhost -U test_user -d test_db -v app_password=test_password -f deploy/postgres/app-role.sql
+          psql -h localhost -U test_user -d test_db -c 'ALTER ROLE scm_app CREATEDB'
 
       - name: Check Django configuration
         run: python manage.py check --deploy
@@ -154,7 +163,9 @@ jobs:
           curl --fail --silent http://localhost/api/healthz/
           curl --fail --silent http://localhost/ > /dev/null
           docker compose exec -T backend sh -c 'printf media-smoke > /app/media/ci-smoke.txt'
-          test "$(curl --fail --silent http://localhost/media/ci-smoke.txt)" = 'media-smoke'
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost/media/ci-smoke.txt)" = '403'
+          signed=$(docker compose exec -T backend python manage.py shell --no-imports -c "from django.core.files.storage import default_storage; print(default_storage.url('ci-smoke.txt'))" | tail -n 1 | tr -d '\r')
+          test "$(curl --fail --silent "http://localhost${signed}")" = 'media-smoke'
           docker compose exec -T celery-worker celery -A config inspect ping --timeout 5
 
       - name: Show logs on failure

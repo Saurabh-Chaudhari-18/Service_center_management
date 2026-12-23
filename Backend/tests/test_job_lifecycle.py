@@ -185,10 +185,10 @@ class TestStatusTransitionValid:
 @pytest.mark.django_db
 class TestStatusTransitionInvalid:
 
-    def test_skip_to_repair_from_received_returns_400(self, auth_client, job, branch):
+    def test_skip_to_ready_from_received_returns_400(self, auth_client, job, branch):
         resp = auth_client.post(
             f'/api/jobs/{job.id}/update-status/',
-            {'new_status': JobStatus.REPAIR_IN_PROGRESS},
+            {'new_status': JobStatus.READY_FOR_DELIVERY},
             format='json', **bh(branch),
         )
         assert resp.status_code == 400
@@ -212,7 +212,7 @@ class TestStatusTransitionInvalid:
         )
         assert resp.status_code == 400
 
-    def test_rejected_job_blocks_further_transitions(self, auth_client, make_job, customer, branch):
+    def test_rejected_job_cannot_resume_repair(self, auth_client, make_job, customer, branch):
         j = make_job(customer, status=JobStatus.REJECTED)
         resp = auth_client.post(
             f'/api/jobs/{j.id}/update-status/',
@@ -417,7 +417,7 @@ class TestCustomerResponse:
         job.refresh_from_db()
         assert job.status == JobStatus.REJECTED
 
-    def test_rejected_status_is_terminal(self, auth_client, job, branch):
+    def test_rejected_estimate_cannot_be_approved_later(self, auth_client, job, branch):
         self._to_estimate_shared(auth_client, job, branch)
         auth_client.post(
             f'/api/jobs/{job.id}/record-customer-response/',

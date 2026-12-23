@@ -265,7 +265,8 @@ Browser API traffic must stay on the frontend origin (`/api`). Next.js or Nginx 
 - [ ] `SECRET_KEY` is random, at least 50 characters, not committed to git
 - [ ] `ENCRYPTION_KEY` is a valid Fernet key, not committed to git
 - [ ] `ALLOWED_HOSTS` includes only your actual domain(s)
-- [ ] `CORS_ALLOWED_ORIGINS` includes only your frontend domain(s)
+- [ ] `CORS_ALLOWED_ORIGINS` includes only your frontend domain(s), and `CORS_ALLOW_VERCEL` is off
+- [ ] The database role is not a superuser and has no `BYPASSRLS`, or tenant isolation is ignored (`deploy/postgres/app-role.sql` creates a suitable role; `/api/readyz/` reports it as `tenant_isolation`)
 - [ ] HTTPS enforced — `SECURE_SSL_REDIRECT=True` activates automatically when `DEBUG=False`
 - [ ] `SECURE_HSTS_SECONDS` is set (activates when `DEBUG=False`)
 - [ ] Database password is not the default `admin`
@@ -394,10 +395,11 @@ server {
     }
 
     location /media/ {
-        # Serve media directly if using local storage
-        # Skip this if using S3
-        alias /app/media/;
-        expires 1d;
+        # Never alias the media directory: uploads are private. Django checks
+        # the signed, expiring link. Skip this if using S3.
+        proxy_pass http://django;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     location /static/ {

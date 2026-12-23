@@ -10,6 +10,15 @@ services:
         sync: false
       - key: SECRET_KEY
         generateValue: true
+      # Required: the app refuses to start without it. Must be a Fernet key, so
+      # Render cannot generate it. Keep the existing key: changing it makes saved
+      # device passwords unreadable.
+      - key: ENCRYPTION_KEY
+        sync: false
+      # Shared cache, rate limits and the task queue. Notifications and exports
+      # also need a Celery worker and beat process, which Render bills separately.
+      - key: REDIS_URL
+        sync: false
       - key: DEBUG
         value: "False"
       - key: ALLOWED_HOSTS
@@ -17,4 +26,4 @@ services:
       - key: CORS_ALLOWED_ORIGINS
         value: "https://service-center-management.vercel.app"
       - key: CORS_ALLOW_VERCEL
-        value: "True"
+        value: "False"

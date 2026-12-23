@@ -57,7 +57,7 @@ cp Backend/.env.example Backend/.env    # then set SECRET_KEY and ENCRYPTION_KEY
 docker compose up --build -d
 ```
 
-Open <http://localhost> (nginx) or <http://localhost:3000> (frontend directly).
+Open <http://localhost>.
 
 **Without Docker:**
 

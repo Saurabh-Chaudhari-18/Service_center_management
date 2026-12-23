@@ -141,8 +141,8 @@ class CanManageJobs(permissions.BasePermission):
         if getattr(view, 'action', None) == 'create':
             return _has_perm(request.user, 'canCreateJobCards')
 
-        # Update jobs
-        if request.method in ['PUT', 'PATCH']:
+        # Updates and lifecycle actions (status, notes, photos, delivery)
+        if request.method in ['PUT', 'PATCH', 'POST']:
             return _has_perm(request.user, 'canEditJobCards')
 
         # Delete: Only Super Admin, Owner and Manager

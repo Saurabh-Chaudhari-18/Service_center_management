@@ -891,7 +891,7 @@ POST /api/billing/invoices/{id}/finalize/
 5. DB write: Invoice                                                 billing_invoice
    { subtotal, cgst_total, sgst_total, igst_total, total_tax, total_amount,
      is_finalized=True, finalized_at=now(), finalized_by=request.user,
-     status=PENDING }
+     status=PENDING, PARTIAL or PAID (from payments already recorded) }
 
 6. 📋 DB write: InvoiceEditHistory                                   billing_invoiceedithistory
    { edit_type=STATUS_CHANGED, summary="Invoice finalized by {user}" }
@@ -1031,6 +1031,7 @@ POST /api/billing/invoices/{id}/add_line_item/
 1. Check: invoice.is_finalized → ⚠ 400 "Cannot edit a finalized invoice"
 2. Compute GST (same logic as §5.1 step 7)
 3. DB write: InvoiceLineItem                                         billing_invoicelineitem
+   If item.inventory_item AND NOT item.job_part_usage: deduct_stock(quantity)
 4. DB write: InvoiceEditHistory { edit_type=LINE_ITEM_ADDED }
 Return 201: serialized InvoiceLineItem
 
