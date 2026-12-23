@@ -481,6 +481,12 @@ class ReportsViewSet(viewsets.ViewSet):
             'status_url': f'/api/reports/export_status/?task_id={task.id}',
         })
 
+    @staticmethod
+    def _signed_download(url):
+        from django.conf import settings
+        from core.media import sign_media_url
+        return sign_media_url(url, url.removeprefix(settings.MEDIA_URL))
+
     @action(detail=False, methods=['get'], url_path='export-status')
     def export_status(self, request):
         """
@@ -499,7 +505,7 @@ class ReportsViewSet(viewsets.ViewSet):
         if result.state == 'STARTED' or result.state == 'RETRY':
             return Response({'status': 'processing'})
         if result.state == 'SUCCESS':
-            return Response({'status': 'complete', 'download_url': result.get()})
+            return Response({'status': 'complete', 'download_url': self._signed_download(result.get())})
         # FAILURE
         return Response(
             {'status': 'failed', 'error': str(result.result)},

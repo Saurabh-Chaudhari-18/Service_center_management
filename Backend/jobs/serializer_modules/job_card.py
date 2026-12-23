@@ -7,7 +7,7 @@ from django.db import transaction
 from jobs.models import (
     JobCard, JobStatus, JobStatusHistory, JobAccessory,
     JobPhoto, JobNote, PartRequest, DiagnosisPart, ALLOWED_STATUS_TRANSITIONS,
-    AccessoryType, DeviceType,
+    AccessoryType, DeviceType, get_restricted_statuses,
     PickupRequest, PickupRequestStatus, ALLOWED_PICKUP_TRANSITIONS,
     DropdownOption, DropdownCategory,
     OutsourceVendor, OutsourcedRepair, OutsourcedRepairStatus, RepairOutcome
@@ -77,6 +77,10 @@ class JobCardSerializer(serializers.ModelSerializer):
     def get_allowed_transitions(self, obj) -> list:
         """Get list of allowed status transitions."""
         allowed = ALLOWED_STATUS_TRANSITIONS.get(obj.status, [])
+        request = self.context.get('request')
+        if request and request.user.is_authenticated:
+            restricted = get_restricted_statuses(request.user.role)
+            allowed = [s for s in allowed if s not in restricted]
         return [{'value': s, 'label': s.label} for s in allowed]
 
     def get_is_readonly(self, obj) -> bool:
@@ -330,6 +334,10 @@ class JobStatusUpdateSerializer(serializers.Serializer):
             return value
 
         new_status = JobStatus(value)
+        if new_status in get_restricted_statuses(request.user.role):
+            raise serializers.ValidationError(
+                f"Your role cannot set {new_status.label} from a status update."
+            )
         if not job.can_transition_to(new_status):
             allowed = [s.label for s in ALLOWED_STATUS_TRANSITIONS.get(job.status, [])]
             allowed_text = ', '.join(allowed) if allowed else 'no further transitions'

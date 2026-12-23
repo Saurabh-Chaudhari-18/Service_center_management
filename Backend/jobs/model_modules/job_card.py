@@ -28,7 +28,7 @@ class JobStatus(models.TextChoices):
     DIAGNOSIS = 'DIAGNOSIS', 'Under Diagnosis'  # Technician is diagnosing (FRD: DIAGNOSIS)
     ESTIMATE_SHARED = 'ESTIMATE_SHARED', 'Estimate Shared'  # Estimate shared with customer
     APPROVED = 'APPROVED', 'Customer Approved'  # Customer approved repair
-    REJECTED = 'REJECTED', 'Customer Rejected'  # Customer rejected repair (dead end)
+    REJECTED = 'REJECTED', 'Customer Rejected'  # Repair declined; device still has to be returned
     WAITING_FOR_PARTS = 'WAITING_FOR_PARTS', 'Waiting for Parts'  # FRD: WAITING_FOR_PARTS
     REPAIR_IN_PROGRESS = 'REPAIR_IN_PROGRESS', 'Repair in Progress'  # FRD: REPAIR_IN_PROGRESS
     OUTSOURCED = 'OUTSOURCED', 'Outsourced for Repair'  # Device sent to external vendor
@@ -101,6 +101,24 @@ ALLOWED_STATUS_TRANSITIONS = {
     JobStatus.DELIVERED: [],  # Terminal state (FRD: Job becomes read-only after delivery)
     JobStatus.CANCELLED: [],  # Terminal state
 }
+
+
+def get_restricted_statuses(role):
+    """
+    Statuses a role may not set through the generic status update.
+
+    These steps have dedicated endpoints with their own checks (customer
+    approval, outsourcing, OTP/signature on delivery). Owners and managers may
+    still set them directly.
+    """
+    if role in ('OWNER', 'MANAGER', 'SUPER_ADMIN'):
+        return frozenset()
+    restricted = {JobStatus.OUTSOURCED, JobStatus.DELIVERED}
+    if role != 'RECEPTIONIST':
+        restricted |= {
+            JobStatus.ESTIMATE_SHARED, JobStatus.APPROVED, JobStatus.REJECTED,
+        }
+    return frozenset(restricted)
 
 
 class DeviceType(models.TextChoices):
@@ -374,7 +392,11 @@ class JobCard(TimeStampedModel):
 
     def is_terminal_status(self):
         """Check if job is in a terminal (read-only) status."""
-        return self.status in [JobStatus.DELIVERED, JobStatus.CANCELLED, JobStatus.REJECTED]
+        return self.status in [JobStatus.DELIVERED, JobStatus.CANCELLED]
+
+    def is_repair_closed(self):
+        """No more repair work: closed, or rejected and awaiting return."""
+        return self.is_terminal_status() or self.status == JobStatus.REJECTED
 
     def can_transition_to(self, new_status):
         """Check if transition to new_status is allowed."""

@@ -49,6 +49,7 @@ class ReadinessCheckView(APIView):
         from django.core.cache import cache
         from django.db import connection
         from django.utils import timezone
+        from tenancy.db_context import row_level_security_enforced
 
         checks = {}
         try:
@@ -56,6 +57,15 @@ class ReadinessCheckView(APIView):
             checks['database'] = {'ok': True}
         except Exception as exc:
             checks['database'] = {'ok': False, 'detail': type(exc).__name__}
+        try:
+            isolated = row_level_security_enforced()
+        except Exception:
+            isolated = False
+        checks['tenant_isolation'] = {
+            'ok': isolated or settings.DEBUG,
+            'required': not settings.DEBUG,
+            'detail': 'Needs a role without SUPERUSER or BYPASSRLS, on a direct (not pooled) host.',
+        }
         try:
             cache.set('readiness-probe', 'ok', 5)
             cache_operational = cache.get('readiness-probe') == 'ok'

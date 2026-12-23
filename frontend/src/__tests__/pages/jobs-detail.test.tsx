@@ -189,3 +189,18 @@ describe("Job detail page (jobs/[id]) — regression tests", () => {
     });
   });
 });
+
+describe("Job detail page (jobs/[id]) — rejected jobs", () => {
+  it("lets a receptionist move a rejected job on so the device can be returned", async () => {
+    const job = await mockGetJob();
+    mockGetJob.mockResolvedValueOnce({ ...job, status: "REJECTED" as JobStatus });
+    vi.mocked(useAuth).mockReturnValue(mockAuthValue("RECEPTIONIST") as ReturnType<typeof useAuth>);
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <JobDetailPage />
+      </QueryClientProvider>,
+    );
+    const actions = await screen.findAllByRole("button", { name: /update status/i });
+    expect(actions.length).toBeGreaterThan(0);
+  });
+});

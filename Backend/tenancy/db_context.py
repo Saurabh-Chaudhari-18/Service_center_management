@@ -53,6 +53,42 @@ def activate_tenant_context(user, using="default"):
     )
 
 
+def allow_tenant_branches(branch_ids, using="default"):
+    """Let the current request also reach these branches' rows.
+
+    Row-level security is a backstop: callers must already have authorized the
+    operation that needs the extra branches.
+    """
+    connection = connections[using]
+    if connection.vendor != "postgresql" or not branch_ids:
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting('app.allowed_branches', true)")
+        current = {value for value in (cursor.fetchone()[0] or "").split(",") if value}
+    allowed = current | {str(pk) for pk in branch_ids}
+    _set(connection, **{"app.allowed_branches": ",".join(sorted(allowed))})
+
+
+def row_level_security_enforced(using="default"):
+    """False when row-level security cannot protect this connection.
+
+    Either the role ignores the policies, or a transaction pooler (Neon's
+    "-pooler" hosts) can swap the server connection that holds the tenant
+    context, which would expose one user's branches to another.
+    """
+    connection = connections[using]
+    if connection.vendor != "postgresql":
+        return False
+    if "-pooler." in str(connection.settings_dict.get("HOST", "")):
+        return False
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT NOT (rolsuper OR rolbypassrls) FROM pg_roles "
+            "WHERE rolname = current_user"
+        )
+        return cursor.fetchone()[0]
+
+
 def reset_tenant_context(using="default"):
     connection = connections[using]
     if connection.connection is None:

@@ -233,8 +233,10 @@ export default function JobDetailPage() {
   const isTerminalStatus = ["DELIVERED", "CANCELLED", "REJECTED"].includes(
     job.status,
   );
+  // A rejected job still has to be handed back, so its status can still move.
+  const isClosed = ["DELIVERED", "CANCELLED"].includes(job.status);
   const canEdit =
-    (hasPermission("canEditJobCards") && !isTerminalStatus) ||
+    (hasPermission("canEditJobCards") && !isClosed) ||
     isRole("OWNER", "SUPER_ADMIN", "MANAGER");
 
   // ── Action visibility ────────────────────────────────────────────

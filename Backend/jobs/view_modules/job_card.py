@@ -201,7 +201,7 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         except (JobReadOnlyError, InvalidStatusTransition) as e:
             raise ValidationError(str(e)) from e
 
-    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsBranchMember, CanManageJobs], url_path='assign-technician')
+    @action(detail=True, methods=['post'], permission_classes=[IsAuthenticated, IsBranchMember, IsOwnerOrManager], url_path='assign-technician')
     def assign_technician(self, request, pk=None):
         """Assign or reassign technician to job."""
         job = self.get_object()
@@ -293,7 +293,6 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             if serializer.validated_data['approved']:
-                job.customer_approval_date = timezone.now()
                 job.transition_status(
                     JobStatus.APPROVED,
                     request.user,
@@ -302,14 +301,14 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
                 message = 'Customer approved the estimate.'
             else:
                 job.customer_rejection_reason = serializer.validated_data['rejection_reason']
+                # Persist first: the transition reloads the job from the database.
+                job.save(update_fields=['customer_rejection_reason', 'updated_at'])
                 job.transition_status(
                     JobStatus.REJECTED,
                     request.user,
                     f"Customer rejected: {job.customer_rejection_reason}"
                 )
                 message = 'Customer rejected the estimate.'
-
-            job.save()
 
         return Response({
             'message': message,
@@ -443,7 +442,7 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         job = self.get_object()
 
         # Allow Owner to request parts even if terminal
-        if job.is_terminal_status() and request.user.role != Role.OWNER:
+        if job.is_repair_closed() and request.user.role != Role.OWNER:
             raise ValidationError('Cannot request parts for a completed job.')
 
         serializer = PartRequestSerializer(data={

@@ -17,6 +17,7 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
+from core.media import serve_media
 from platform_health.views import HealthCheckView, ReadinessCheckView
 
 urlpatterns = [
@@ -54,9 +55,11 @@ urlpatterns = [
     path('api/enquiries/', include('enquiries.urls', namespace='enquiries')),
     path('api/marketing/', include('marketing.urls', namespace='marketing')),
     path('api/gst/', include('gst.urls')),
+
+    # Uploaded files — requires a valid signed link
+    path('media/<path:path>', serve_media, name='media'),
 ]
 
-# Serve media files in development
+# Serve static files in development
 if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
     urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)

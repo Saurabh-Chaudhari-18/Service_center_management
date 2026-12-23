@@ -36,6 +36,7 @@ from core.permissions import (
     CanAssignBranches,
 )
 from audit.services import AuditLogService
+from tenancy.db_context import activate_tenant_context
 
 
 
@@ -120,6 +121,8 @@ class BranchViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         branch = serializer.save()
+        # The request's tenant context was built before this branch existed.
+        activate_tenant_context(self.request.user)
         from notifications.defaults import ensure_default_notification_templates
         ensure_default_notification_templates(branch)
 

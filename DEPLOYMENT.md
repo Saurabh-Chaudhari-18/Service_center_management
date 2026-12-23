@@ -77,7 +77,7 @@ Deploy on an **Ubuntu 22.04** EC2 instance with **Nginx**, **Gunicorn**, and **P
 
 ## Architecture
 
-- **Nginx**: Listens on 80 (and 443 with SSL). Proxies `/api/` and `/admin/` to Gunicorn; `/static/`, `/media/` from Django; everything else to Next.js.
+- **Nginx**: Listens on 80 (and 443 with SSL). Proxies `/api/` and `/admin/` to Gunicorn; `/media/` to Gunicorn, which checks signed links; `/static/` from disk; everything else to Next.js.
 - **Gunicorn**: Django app on `127.0.0.1:8001`.
 - **Next.js**: Production server on `127.0.0.1:3000`.
 - **PostgreSQL**: Local on EC2 (or use **Amazon RDS** for production).
@@ -364,7 +364,7 @@ Service_center_management/
 **EC2 (bare metal):**
 
 - **502 Bad Gateway**: Backend or frontend not running. Check `systemctl status scm-backend` / `scm-frontend` and `journalctl -u scm-backend -n 50`.
-- **Static/admin 404**: Run `collectstatic` and ensure Nginx `alias` paths in `scm.conf` point to `Backend/staticfiles` and `Backend/media`.
+- **Static/admin 404**: Run `collectstatic` and ensure Nginx `alias` paths in `scm.conf` point to `Backend/staticfiles`.
 - **CORS errors**: Confirm `CORS_ALLOWED_ORIGINS` in `Backend/.env` includes the exact URL the browser uses (including scheme and port).
 - **DB connection errors**: Check `DATABASE_URL`, RDS/Postgres security groups, and that the DB and user exist.
 

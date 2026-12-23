@@ -26,6 +26,7 @@ import {
   Edit,
   History,
   MoreVertical,
+  Lock,
 } from "lucide-react";
 import { formatDateLong, formatDateTime } from "@/lib/formatters";
 import { InvoiceTemplate } from "@/components/billing/InvoiceTemplate";
@@ -445,8 +446,9 @@ export default function InvoiceDetailsPage() {
   const { toast } = useToast();
 
   const queryClient = useQueryClient();
-  const { currentBranch, accessibleBranches } = useAuth();
+  const { currentBranch, accessibleBranches, hasPermission } = useAuth();
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [isFinalizeModalOpen, setIsFinalizeModalOpen] = useState(false);
   const [showPrintOptionsModal, setShowPrintOptionsModal] = useState(false);
   const [selectedPrintBranch, setSelectedPrintBranch] = useState<Branch | null>(null);
   const [selectedPrintCustomName, setSelectedPrintCustomName] = useState<string | undefined>(undefined);
@@ -459,6 +461,20 @@ export default function InvoiceDetailsPage() {
     queryKey: ["invoice", id],
     queryFn: () => billingApi.getInvoice(id),
     enabled: !!id,
+  });
+
+  const { mutate: finalize, isPending: isFinalizing } = useMutation({
+    mutationFn: () => billingApi.finalizeInvoice(id),
+    onSuccess: () => {
+      toast.success("Invoice finalized");
+      queryClient.invalidateQueries({ queryKey: ["invoice", id] });
+      queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      queryClient.invalidateQueries({ queryKey: ["invoice-edit-history", id] });
+      setIsFinalizeModalOpen(false);
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || "Failed to finalize invoice");
+    },
   });
 
   const handleConfirmPrint = async (selectedBranch: Branch | null, customName?: string) => {
@@ -521,6 +537,11 @@ export default function InvoiceDetailsPage() {
     );
   }
 
+  const canModify =
+    !invoice.is_finalized &&
+    invoice.status !== "CANCELLED" &&
+    hasPermission("canCreateInvoices");
+
   return (
     <ProtectedRoute requiredPermission="canViewBilling">
       <AppLayout>
@@ -549,13 +570,26 @@ export default function InvoiceDetailsPage() {
                     Record Payment
                   </Button>
                 )}
+              {canModify && (
+                <Button
+                  variant="secondary"
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  onClick={() => setIsFinalizeModalOpen(true)}
+                >
+                  Finalize
+                </Button>
+              )}
               <MoreMenu
                 actions={[
-                  {
-                    label: "Edit Invoice",
-                    icon: <Edit className="w-4 h-4" />,
-                    onClick: () => router.push(`/billing/${id}/edit`),
-                  },
+                  ...(canModify
+                    ? [
+                        {
+                          label: "Edit Invoice",
+                          icon: <Edit className="w-4 h-4" />,
+                          onClick: () => router.push(`/billing/${id}/edit`),
+                        },
+                      ]
+                    : []),
                   {
                     label: "Print",
                     icon: <Printer className="w-4 h-4" />,
@@ -613,6 +647,34 @@ export default function InvoiceDetailsPage() {
           branchDetails={invoice.branch_details || currentBranch || null}
           allBranches={accessibleBranches}
         />
+
+        {/* Finalize confirmation */}
+        <Modal
+          isOpen={isFinalizeModalOpen}
+          onClose={() => setIsFinalizeModalOpen(false)}
+          title="Finalize Invoice"
+          size="sm"
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => setIsFinalizeModalOpen(false)}
+                disabled={isFinalizing}
+              >
+                Keep Editing
+              </Button>
+              <Button onClick={() => finalize()} isLoading={isFinalizing}>
+                Finalize Invoice
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-neutral-600">
+            This locks the invoice, adds it to GST reports and the customer
+            ledger, and notifies the customer. It cannot be undone; later
+            corrections need a credit note.
+          </p>
+        </Modal>
 
         {/* Payment Modal */}
         <RecordPaymentModal

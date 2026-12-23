@@ -34,15 +34,21 @@ class TestStatusTransitions:
         job.transition_status(JobStatus.DIAGNOSIS, owner, 'Starting diagnosis')
         assert job.status == JobStatus.DIAGNOSIS
 
-    def test_received_to_repair_invalid(self, branch, owner):
+    def test_received_to_repair_allowed(self, branch, owner):
+        job = self._make_job(branch, owner)
+        job.transition_status(JobStatus.REPAIR_IN_PROGRESS, owner, 'Skip diagnosis')
+        assert job.status == JobStatus.REPAIR_IN_PROGRESS
+
+    def test_received_to_ready_invalid(self, branch, owner):
         job = self._make_job(branch, owner)
         with pytest.raises(InvalidStatusTransition):
-            job.transition_status(JobStatus.REPAIR_IN_PROGRESS, owner, 'Skip diagnosis')
+            job.transition_status(JobStatus.READY_FOR_DELIVERY, owner, 'Skip repair')
 
     def test_can_transition_flags_match_policy(self, branch, owner):
         job = self._make_job(branch, owner)
         assert job.can_transition_to(JobStatus.DIAGNOSIS) is True
-        assert job.can_transition_to(JobStatus.REPAIR_IN_PROGRESS) is False
+        assert job.can_transition_to(JobStatus.REPAIR_IN_PROGRESS) is True
+        assert job.can_transition_to(JobStatus.DELIVERED) is False
 
     def test_terminal_status_blocks_transition(self, branch, owner):
         job = self._make_job(branch, owner)

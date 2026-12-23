@@ -8,6 +8,53 @@ from core.models import Organization, Branch, Role, RolePermission
 User = get_user_model()
 
 
+@pytest.fixture(autouse=True)
+def _test_settings(settings):
+    """Give every test plain HTTP and its own empty cache.
+
+    The test client calls http://testserver, so an HTTPS redirect would answer
+    every request with a 301. A shared Redis cache would leak login throttles
+    and cached permissions between tests and parallel workers.
+    """
+    from django.core.cache import cache
+
+    settings.SECURE_SSL_REDIRECT = False
+    settings.CACHES = {
+        'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    }
+    cache.clear()
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context_for_forced_auth(monkeypatch):
+    """Make force_authenticate() enter the tenant context as real logins do.
+
+    Without this, tests using it would run with row-level security bypassed.
+    """
+    from rest_framework.request import ForcedAuthentication
+    from tenancy.db_context import activate_tenant_context
+
+    original = ForcedAuthentication.authenticate
+
+    def authenticate(self, request):
+        result = original(self, request)
+        if result and result[0]:
+            activate_tenant_context(result[0])
+        return result
+
+    monkeypatch.setattr(ForcedAuthentication, 'authenticate', authenticate)
+
+
+@pytest.fixture
+def role_permissions(db):
+    """Restore migration-seeded permissions that transactional tests flush."""
+    import importlib
+
+    seeded = importlib.import_module('core.migrations.0005_seed_role_permissions')
+    for role, perms in seeded.DEFAULTS.items():
+        RolePermission.objects.get_or_create(role=role, defaults=perms)
+
+
 @pytest.fixture
 def org(db):
     return Organization.objects.create(
@@ -41,7 +88,7 @@ def branch(org):
 
 
 @pytest.fixture
-def make_user(branch):
+def make_user(branch, role_permissions):
     def _make(role=Role.TECHNICIAN, **kwargs):
         uid = uuid.uuid4().hex[:10]
         assign_branch = kwargs.pop('branch', None)

@@ -32,6 +32,22 @@ audit. Do not invent a default branch: the migration intentionally stops on
 unresolved ownership rather than exposing data to the wrong tenant. Fresh
 installations can proceed directly to `migrate`.
 
+### Tenant isolation on Neon
+
+Neon's owner role has `BYPASSRLS`, so an app connected as the owner has no
+database-level tenant isolation. Use a separate runtime role:
+
+1. Run `psql "$OWNER_DATABASE_URL" -f deploy/postgres/managed-app-role.sql`. This
+   only adds the `scm_app` role and its grants.
+2. Reset the `scm_app` password in the Neon console.
+3. Set `MIGRATION_DATABASE_URL` to the owner's URL.
+4. Set `DATABASE_URL` to the `scm_app` URL on the **direct** host, without
+   `-pooler`. The tenant context lives on the database connection, and the pooler
+   shares connections between users.
+5. Check that `/api/readyz/` reports `tenant_isolation` as ok.
+
+To undo, set `DATABASE_URL` back to its previous value.
+
 ### Build the backend image
 
 ```bash
@@ -265,7 +281,8 @@ Browser API traffic must stay on the frontend origin (`/api`). Next.js or Nginx 
 - [ ] `SECRET_KEY` is random, at least 50 characters, not committed to git
 - [ ] `ENCRYPTION_KEY` is a valid Fernet key, not committed to git
 - [ ] `ALLOWED_HOSTS` includes only your actual domain(s)
-- [ ] `CORS_ALLOWED_ORIGINS` includes only your frontend domain(s)
+- [ ] `CORS_ALLOWED_ORIGINS` includes only your frontend domain(s), and `CORS_ALLOW_VERCEL` is off
+- [ ] The database role is not a superuser and has no `BYPASSRLS`, or tenant isolation is ignored (`deploy/postgres/app-role.sql` creates a suitable role; `/api/readyz/` reports it as `tenant_isolation`)
 - [ ] HTTPS enforced — `SECURE_SSL_REDIRECT=True` activates automatically when `DEBUG=False`
 - [ ] `SECURE_HSTS_SECONDS` is set (activates when `DEBUG=False`)
 - [ ] Database password is not the default `admin`
@@ -394,10 +411,11 @@ server {
     }
 
     location /media/ {
-        # Serve media directly if using local storage
-        # Skip this if using S3
-        alias /app/media/;
-        expires 1d;
+        # Never alias the media directory: uploads are private. Django checks
+        # the signed, expiring link. Skip this if using S3.
+        proxy_pass http://django;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     location /static/ {
