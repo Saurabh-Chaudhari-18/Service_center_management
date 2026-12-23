@@ -9,15 +9,20 @@ User = get_user_model()
 
 
 @pytest.fixture(autouse=True)
-def _isolated_cache():
-    """Keep login throttles and cached permissions from leaking between tests."""
+def _test_settings(settings):
+    """Give every test plain HTTP and its own empty cache.
+
+    The test client calls http://testserver, so an HTTPS redirect would answer
+    every request with a 301. A shared Redis cache would leak login throttles
+    and cached permissions between tests and parallel workers.
+    """
     from django.core.cache import cache
 
-    if hasattr(cache, 'delete_pattern'):
-        # Redis is shared by parallel workers; clear only this worker's prefix.
-        cache.delete_pattern('*')
-    else:
-        cache.clear()
+    settings.SECURE_SSL_REDIRECT = False
+    settings.CACHES = {
+        'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    }
+    cache.clear()
 
 
 @pytest.fixture(autouse=True)
