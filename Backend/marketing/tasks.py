@@ -7,6 +7,7 @@ from django.utils import timezone
 
 @shared_task(name='marketing.process_due_service_reminders')
 def process_due_service_reminders():
+    from core.features import branch_has_feature
     from marketing.models import ServiceReminder
     from notifications.models import NotificationChannel, NotificationLog, NotificationType
     from notifications.tasks import enqueue_notification
@@ -21,6 +22,11 @@ def process_due_service_reminders():
                 'job', 'customer', 'branch', 'branch__reminder_config',
             ).get(pk=reminder_id)
             if reminder.status != 'PENDING':
+                continue
+            if not branch_has_feature(reminder.branch, 'service_reminders'):
+                # Cancelled, so turning the feature on later sends no old backlog.
+                reminder.status = 'CANCELLED'
+                reminder.save(update_fields=['status', 'updated_at'])
                 continue
             config = reminder.branch.reminder_config
             days = (timezone.localdate() - reminder.job.delivery_date.date()).days

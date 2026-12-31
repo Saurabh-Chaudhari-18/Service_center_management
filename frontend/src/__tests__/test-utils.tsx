@@ -6,6 +6,7 @@
  * mockBranch       – factory for Branch test fixtures
  */
 
+import type { FeatureKey } from "@/lib/features";
 import React from "react";
 import { render, type RenderOptions } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -118,6 +119,7 @@ export function mockAuthValue(role: UserRole, overrides?: { permissions?: Partia
       return rolePerms?.[permission] ?? false;
     },
     isRole: (...roles: UserRole[]) => roles.includes(role),
+    hasFeature: (_feature: FeatureKey, _branchId?: string): boolean => true,
     gstEnabled: true,
   };
 }

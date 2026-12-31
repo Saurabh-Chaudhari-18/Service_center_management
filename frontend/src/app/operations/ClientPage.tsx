@@ -20,12 +20,14 @@ const money = (value: number | string | undefined) => `₹${Number(value || 0).t
 const rows = <T,>(data: T[] | { results?: T[] } | undefined): T[] => Array.isArray(data) ? data : data?.results || [];
 
 function OperationsContent() {
-  const { user, currentBranch } = useAuth();
+  const { user, currentBranch, hasFeature } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const isOwner = user?.role === "OWNER";
   const canManageOperations = user?.role === "OWNER" || user?.role === "MANAGER";
-  const [section, setSection] = React.useState<Section>(() => user?.role === "ACCOUNTANT" ? "credits" : "transfers");
+  const canTransfer = canManageOperations && hasFeature("inventory");
+  const canOrder = canManageOperations && hasFeature("purchases");
+  const [section, setSection] = React.useState<Section>(() => canTransfer ? "transfers" : "credits");
   const [modal, setModal] = React.useState<"transfer" | "order" | "credit" | "receive" | null>(null);
   const [form, setForm] = React.useState<Record<string, string>>({});
   const [transferLines, setTransferLines] = React.useState<Line[]>([{ inventory_item: "", quantity: "1" }]);
@@ -37,8 +39,9 @@ function OperationsContent() {
   const [auditView, setAuditView] = React.useState<"changes" | "passwords" | "logins" | "exports">("changes");
 
   React.useEffect(() => {
-    if (!canManageOperations && section !== "credits") setSection("credits");
-  }, [canManageOperations, section]);
+    const allowed = { transfers: canTransfer, orders: canOrder, credits: true, audit: isOwner }[section];
+    if (!allowed) setSection("credits");
+  }, [canTransfer, canOrder, isOwner, section]);
 
   const branches = useQuery({ queryKey: ["branches"], queryFn: branchesApi.list, enabled: canManageOperations });
   const transferInventory = useQuery({
@@ -51,8 +54,8 @@ function OperationsContent() {
     queryFn: () => inventoryApi.list({ branch: currentBranch?.id, limit: 500 }),
     enabled: modal === "order" && Boolean(currentBranch?.id),
   });
-  const transfers = useQuery({ queryKey: ["stock-transfers"], queryFn: inventoryApi.listTransfers, enabled: canManageOperations && section === "transfers" });
-  const orders = useQuery({ queryKey: ["purchase-orders"], queryFn: suppliersApi.listPurchaseOrders, enabled: canManageOperations && section === "orders" });
+  const transfers = useQuery({ queryKey: ["stock-transfers"], queryFn: inventoryApi.listTransfers, enabled: canTransfer && section === "transfers" });
+  const orders = useQuery({ queryKey: ["purchase-orders"], queryFn: suppliersApi.listPurchaseOrders, enabled: canOrder && section === "orders" });
   const credits = useQuery({ queryKey: ["credit-notes"], queryFn: billingApi.listCreditNotes, enabled: section === "credits" });
   const audit = useQuery({
     queryKey: ["audit-logs", auditView, auditPage, auditAction],
@@ -147,8 +150,8 @@ function OperationsContent() {
   const selectedReceiptCount = Object.values(receiptQuantities).filter(qty => Number(qty) > 0).length;
 
   const sections: Array<{ id: Section; label: string; visible: boolean }> = [
-    { id: "transfers", label: "Stock transfers", visible: canManageOperations },
-    { id: "orders", label: "Purchase orders", visible: canManageOperations },
+    { id: "transfers", label: "Stock transfers", visible: canTransfer },
+    { id: "orders", label: "Purchase orders", visible: canOrder },
     { id: "credits", label: "Credit notes", visible: true },
     { id: "audit", label: "Audit trail", visible: isOwner },
   ];

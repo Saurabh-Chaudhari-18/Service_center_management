@@ -1,6 +1,6 @@
 /** Domain API service module. */
 import { apiGet, apiPost, apiPatch, apiDelete } from "./client";
-import type { User, Branch, Organization, OrganizationBranding, PaginatedResponse } from "@/types";
+import type { User, Branch, FeatureScope, FeatureSwitches, Organization, OrganizationBranding, PaginatedResponse } from "@/types";
 
 export const organizationsApi = {
   list: async (): Promise<PaginatedResponse<Organization>> => {
@@ -24,6 +24,26 @@ export const organizationsApi = {
 
   getBranding: async (): Promise<OrganizationBranding> => {
     return apiGet<OrganizationBranding>("/core/organizations/branding/");
+  },
+};
+
+// =====================================================
+// Feature switches API (Super Admin)
+// =====================================================
+
+export const featuresApi = {
+  get: async (organization: string): Promise<FeatureSwitches> => {
+    return apiGet<FeatureSwitches>("/core/feature-switches/", { organization });
+  },
+
+  /** enabled: null removes the setting, so the wider one applies. */
+  set: async (data: {
+    scope: FeatureScope;
+    target_id: string;
+    feature: string;
+    enabled: boolean | null;
+  }): Promise<void> => {
+    return apiPost("/core/feature-switches/", data);
   },
 };
 

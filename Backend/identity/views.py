@@ -178,8 +178,16 @@ class UserViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'])
     def me(self, request):
         """Get current user's profile."""
-        serializer = UserSerializer(request.user)
-        return Response(serializer.data)
+        from core.features import features_by_branch
+        features = features_by_branch(request.user, request.user.get_accessible_branches())
+        return Response({
+            **UserSerializer(request.user).data,
+            # The frontend carries this in a request header, so keep it short.
+            'disabled_features': {
+                branch: [key for key, enabled in values.items() if not enabled]
+                for branch, values in features.items()
+            },
+        })
 
     @action(detail=False, methods=['patch'], url_path='update-me')
     def update_me(self, request):

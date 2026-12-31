@@ -313,3 +313,38 @@ export const PICKUP_STATUS_CONFIG: Record<
 // =====================================================
 // Expense Types
 // =====================================================
+
+export interface TodayJob {
+  id: string;
+  job_number: string;
+  item: string;
+  customer_name: string;
+  customer_mobile: string;
+  status: string;
+  technician: string | null;
+  days: number;
+}
+
+export interface TodayOwed {
+  id: string;
+  invoice_number: string;
+  customer_name: string;
+  customer_mobile: string;
+  due: string;
+  days: number;
+}
+
+/** A section is null when the user's role or plan does not include it. */
+export interface TodayData {
+  date: string;
+  jobs: { received: number; delivered: number } | null;
+  late: { count: number; items: TodayJob[] } | null;
+  waiting: { count: number; over_week: number; items: TodayJob[] } | null;
+  money: {
+    received: string;
+    spent: string | null;
+    methods: Array<{ name: string; total: string; payments: number }>;
+  } | null;
+  owed: { count: number; total: string; items: TodayOwed[] } | null;
+  low_stock: { count: number; items: Array<{ id: string; name: string; quantity: number }> } | null;
+}

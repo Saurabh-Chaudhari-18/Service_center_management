@@ -4,6 +4,7 @@ import base64
 from urllib.parse import quote, urlencode
 
 from billing.models import InvoiceStatus
+from core.features import branch_has_feature
 from core.utils import is_valid_upi_id
 
 
@@ -16,6 +17,8 @@ def build_upi_link(invoice):
     if not invoice.is_finalized or invoice.status == InvoiceStatus.CANCELLED:
         return ''
     if not invoice.branch or not invoice.branch.upi_qr_enabled:
+        return ''
+    if not branch_has_feature(invoice.branch, 'upi_qr'):
         return ''
     upi_id = invoice.branch.effective_upi_id.strip()
     if not is_valid_upi_id(upi_id):

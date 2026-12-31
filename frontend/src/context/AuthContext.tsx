@@ -7,6 +7,8 @@ import React, {
   useState,
   useCallback,
 } from "react";
+import { usePathname } from "next/navigation";
+import { featureForRoute, type FeatureKey } from "@/lib/features";
 import { tokenManager } from "@/lib/api/client";
 import { ApiError } from "@/lib/api/client";
 import { authApi } from "@/lib/api/services";
@@ -40,6 +42,8 @@ interface AuthContextValue extends AuthState {
   refreshUser: () => Promise<void>;
   hasPermission: (permission: keyof UserPermissions) => boolean;
   isRole: (...roles: UserRole[]) => boolean;
+  /** Whether the Super Admin has this feature switched on (default: current branch). */
+  hasFeature: (feature: FeatureKey, branchId?: string) => boolean;
   /** True if the current branch has GST enabled (default: true if no branch set) */
   gstEnabled: boolean;
 }
@@ -89,31 +93,31 @@ export function AuthProvider({
 
   // Restore the signed HTTP-only cookie session without exposing tokens to JS.
   useEffect(() => {
-    if (initialUser) {
-      return;
-    }
     let isMounted = true;
 
     const initializeAuth = async () => {
       try {
-        const session = await authApi.refreshToken();
-        if (!session.authenticated) {
-          tokenManager.clearTokens();
-          if (isMounted) {
-            setState({
-              user: null,
-              isLoading: false,
-              isAuthenticated: false,
-              currentBranch: null,
-              accessibleBranches: [],
-              organizationBranding: null,
-            });
+        // The server already checked the session when it supplied the user.
+        if (!initialUser) {
+          const session = await authApi.refreshToken();
+          if (!session.authenticated) {
+            tokenManager.clearTokens();
+            if (isMounted) {
+              setState({
+                user: null,
+                isLoading: false,
+                isAuthenticated: false,
+                currentBranch: null,
+                accessibleBranches: [],
+                organizationBranding: null,
+              });
+            }
+            return;
           }
-          return;
         }
 
         // Fetch current user
-        const user = await authApi.getMe();
+        const user = initialUser ?? (await authApi.getMe());
         const branches = await authApi.getMyBranches();
 
         // Determine current branch
@@ -153,6 +157,10 @@ export function AuthProvider({
           });
         }
       } catch (error) {
+        if (initialUser) {
+          console.error("Failed to load branches:", error);
+          return;
+        }
         if (!isMissingRefreshSession(error)) {
           console.error("Auth initialization failed:", error);
         }
@@ -285,10 +293,24 @@ export function AuthProvider({
     }
   }, [state.isAuthenticated, state.organizationBranding]);
 
+  const hasFeature = useCallback(
+    (feature: FeatureKey, branchId = state.currentBranch?.id): boolean => {
+      if (state.user?.role === "SUPER_ADMIN") return true;
+      const disabled = state.user?.disabled_features ?? {};
+      // Until a branch is chosen, a feature counts as on if any branch has it.
+      const lists = branchId && disabled[branchId] ? [disabled[branchId]] : Object.values(disabled);
+      if (lists.length === 0) return feature !== "today_screen";
+      return lists.some((list) => !list.includes(feature));
+    },
+    [state.user, state.currentBranch],
+  );
+
   // Check if user has a specific permission
   const hasPermission = useCallback(
     (permission: keyof UserPermissions): boolean => {
       if (!state.user) return false;
+      if (permission.endsWith("Inventory") && !hasFeature("inventory")) return false;
+      if (permission === "canViewPickups" && !hasFeature("pickups")) return false;
       // Prefer DB-driven permissions from API response
       if (state.user.permissions) {
         return state.user.permissions[permission] ?? false;
@@ -297,7 +319,7 @@ export function AuthProvider({
       const rolePerms = fallbackPermissions[state.user.role];
       return rolePerms ? rolePerms[permission] : false;
     },
-    [state.user],
+    [state.user, hasFeature],
   );
 
   // Check if user has one of the specified roles
@@ -317,6 +339,7 @@ export function AuthProvider({
     refreshUser,
     hasPermission,
     isRole,
+    hasFeature,
     gstEnabled: state.currentBranch?.gst_enabled ?? true,
   };
 
@@ -354,7 +377,8 @@ export function ProtectedRoute({
   requiredPermission,
   fallback,
 }: ProtectedRouteProps) {
-  const { isAuthenticated, isLoading, user, hasPermission, isRole } = useAuth();
+  const { isAuthenticated, isLoading, user, hasPermission, isRole, hasFeature } = useAuth();
+  const feature = featureForRoute(usePathname());
   const [shouldRedirect, setShouldRedirect] = React.useState(false);
 
   React.useEffect(() => {
@@ -394,6 +418,27 @@ export function ProtectedRoute({
         <div className="text-center">
           <div className="spinner mx-auto" />
           <p className="mt-3 text-sm text-neutral-500 dark:text-neutral-400 font-medium">Redirecting to login…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (feature && !hasFeature(feature)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-4">
+        <div className="text-center">
+          <h1 className="text-2xl font-bold text-neutral-900 dark:text-neutral-100">
+            Not in your plan
+          </h1>
+          <p className="mt-2 text-neutral-600 dark:text-neutral-400">
+            This feature is switched off for you or this branch. Please contact your provider to use it.
+          </p>
+          <a
+            href="/dashboard"
+            className="inline-flex mt-5 items-center justify-center rounded-lg px-4 py-2.5 text-sm font-semibold bg-primary-600 hover:bg-primary-700 text-white"
+          >
+            Go to Dashboard
+          </a>
         </div>
       </div>
     );

@@ -61,7 +61,7 @@ function CreateInvoiceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const jobId = searchParams.get("jobId");
-  const { currentBranch, hasPermission } = useAuth();
+  const { currentBranch, hasPermission, hasFeature } = useAuth();
   const [selectedBranchId, setSelectedBranchId] = useState<string>("");
   const [showPreview, setShowPreview] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(
@@ -98,14 +98,14 @@ function CreateInvoiceContent() {
   const { data: categories = [] } = useQuery({
     queryKey: ["inventory-categories", currentBranch?.id],
     queryFn: () => inventoryApi.listCategories(currentBranch!.id),
-    enabled: !!currentBranch?.id,
+    enabled: !!currentBranch?.id && hasFeature("inventory"),
   });
 
   // Fetch all inventory items for current branch
   const { data: inventoryData } = useQuery({
     queryKey: ["inventory-all", currentBranch?.id],
     queryFn: () => inventoryApi.list({ branch: currentBranch!.id }),
-    enabled: !!currentBranch?.id,
+    enabled: !!currentBranch?.id && hasFeature("inventory"),
   });
 
   const allItems: InventoryItem[] = useMemo(
