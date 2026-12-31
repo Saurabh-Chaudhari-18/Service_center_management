@@ -17,20 +17,38 @@ import uuid
 from decimal import Decimal
 
 
+class UnitType(models.TextChoices):
+    """Unit of measure for inventory items. Standardized as TextChoices."""
+    PIECES = 'PCS', 'Pieces'
+    NUMBERS = 'NOS', 'Numbers'
+    METERS = 'MTR', 'Meters'
+    SET = 'SET', 'Set'
+    BOX = 'BOX', 'Box'
+    KILOGRAM = 'KG', 'Kilogram'
+
+
 class InventoryCategory(TimeStampedModel):
     """Categories for inventory items."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     branch = models.ForeignKey(
         Branch,
         on_delete=models.CASCADE,
-        related_name='inventory_categories'
+        related_name='inventory_categories',
+        null=True,
+        blank=True
     )
     name = models.CharField(max_length=100)
     description = models.TextField(blank=True)
     
     class Meta:
         verbose_name_plural = 'Inventory categories'
-        unique_together = ['branch', 'name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['branch', 'name'],
+                name='unique_branch_category_name',
+                nulls_distinct=False,
+            )
+        ]
         ordering = ['name']
 
     def __str__(self):
@@ -106,15 +124,8 @@ class InventoryItem(TimeStampedModel):
     # Unit
     unit = models.CharField(
         max_length=20,
-        default='PCS',
-        choices=[
-            ('PCS', 'Pieces'),
-            ('NOS', 'Numbers'),
-            ('MTR', 'Meters'),
-            ('SET', 'Set'),
-            ('BOX', 'Box'),
-            ('KG', 'Kilogram'),
-        ]
+        default=UnitType.PIECES,
+        choices=UnitType.choices,
     )
     
     # Location
@@ -156,22 +167,30 @@ class InventoryItem(TimeStampedModel):
     def add_stock(self, quantity, reason='', user=None):
         """
         Add stock with audit logging.
-        
+        Uses select_for_update() to prevent race conditions when multiple
+        requests try to modify stock simultaneously.
+
         Args:
             quantity: Amount to add
             reason: Reason for adjustment
             user: User performing the action
         """
         from django.db import transaction
-        
+
         if quantity <= 0:
             raise ValueError("Quantity must be positive")
-        
+
         with transaction.atomic():
-            old_quantity = self.quantity
-            self.quantity += quantity
-            self.save(update_fields=['quantity', 'updated_at'])
-            
+            # Acquire a row-level lock to prevent Read-Modify-Write race condition.
+            # Without this, two concurrent requests would both read the same
+            # old_quantity and only deduct once instead of twice.
+            locked_item = InventoryItem.objects.select_for_update().get(pk=self.pk)
+            old_quantity = locked_item.quantity
+            locked_item.quantity += quantity
+            locked_item.save(update_fields=['quantity', 'updated_at'])
+            # Sync in-memory instance with the DB-updated values
+            self.quantity = locked_item.quantity
+
             # Log the adjustment
             InventoryAdjustment.objects.create(
                 item=self,
@@ -187,7 +206,8 @@ class InventoryItem(TimeStampedModel):
         """
         Deduct stock with audit logging.
         Raises InsufficientInventory if not enough stock.
-        
+        Uses select_for_update() to prevent race conditions.
+
         Args:
             quantity: Amount to deduct
             reason: Reason for adjustment
@@ -195,21 +215,29 @@ class InventoryItem(TimeStampedModel):
             job: Related job card (optional)
         """
         from django.db import transaction
-        
+
         if quantity <= 0:
             raise ValueError("Quantity must be positive")
-        
-        if self.quantity < quantity:
-            raise InsufficientInventory(
-                f"Insufficient stock for {self.name}. "
-                f"Requested: {quantity}, Available: {self.quantity}"
-            )
-        
+
         with transaction.atomic():
-            old_quantity = self.quantity
-            self.quantity -= quantity
-            self.save(update_fields=['quantity', 'updated_at'])
-            
+            # Acquire a row-level lock BEFORE reading quantity.
+            # This prevents two simultaneous invoices from both reading stock=10,
+            # both subtracting 1, and both saving 9 — which would lose a unit.
+            locked_item = InventoryItem.objects.select_for_update().get(pk=self.pk)
+
+            # Re-check stock availability with the locked, authoritative value
+            if locked_item.quantity < quantity:
+                raise InsufficientInventory(
+                    f"Insufficient stock for {locked_item.name}. "
+                    f"Requested: {quantity}, Available: {locked_item.quantity}"
+                )
+
+            old_quantity = locked_item.quantity
+            locked_item.quantity -= quantity
+            locked_item.save(update_fields=['quantity', 'updated_at'])
+            # Sync in-memory instance
+            self.quantity = locked_item.quantity
+
             # Log the adjustment
             adjustment = InventoryAdjustment.objects.create(
                 item=self,
@@ -220,7 +248,7 @@ class InventoryItem(TimeStampedModel):
                 reason=reason,
                 adjusted_by=user
             )
-            
+
             # Create job part usage record if job provided
             if job:
                 JobPartUsage.objects.create(
@@ -231,7 +259,7 @@ class InventoryItem(TimeStampedModel):
                     total_price=self.selling_price * quantity,
                     adjustment=adjustment
                 )
-            
+
             # Check for low stock alert
             if self.is_low_stock:
                 self._trigger_low_stock_alert()
@@ -240,19 +268,24 @@ class InventoryItem(TimeStampedModel):
         """
         Manually set stock quantity (for corrections).
         Requires reason and is fully audited.
+        Uses select_for_update() to prevent race conditions.
         """
         from django.db import transaction
-        
+
         if new_quantity < 0:
             raise ValueError("Quantity cannot be negative")
-        
-        old_quantity = self.quantity
-        quantity_diff = new_quantity - old_quantity
-        
+
         with transaction.atomic():
-            self.quantity = new_quantity
-            self.save(update_fields=['quantity', 'updated_at'])
-            
+            # Lock the row to get the authoritative current quantity
+            locked_item = InventoryItem.objects.select_for_update().get(pk=self.pk)
+            old_quantity = locked_item.quantity
+            quantity_diff = new_quantity - old_quantity
+
+            locked_item.quantity = new_quantity
+            locked_item.save(update_fields=['quantity', 'updated_at'])
+            # Sync in-memory instance
+            self.quantity = locked_item.quantity
+
             # Log the adjustment
             InventoryAdjustment.objects.create(
                 item=self,
@@ -322,7 +355,7 @@ class InventoryAdjustment(TimeStampedModel):
         return f"{self.item.name}: {self.adjustment_type} {self.quantity}"
 
     def save(self, *args, **kwargs):
-        if self.pk:
+        if not self._state.adding:
             raise ValueError("InventoryAdjustment records are immutable")
         super().save(*args, **kwargs)
 
@@ -442,3 +475,201 @@ class StockTransferItem(models.Model):
     
     def __str__(self):
         return f"{self.inventory_item.name} x{self.quantity}"
+
+
+class PurchaseStatus(models.TextChoices):
+    PENDING = 'PENDING', 'Pending'
+    PARTIAL = 'PARTIAL', 'Partial'
+    PAID = 'PAID', 'Paid'
+    CANCELLED = 'CANCELLED', 'Cancelled'
+
+class Purchase(TimeStampedModel):
+    """
+    Record of a bulk purchase of inventory from a vendor.
+    GST fields allow tracking Input Tax Credit (ITC) on purchases.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    branch = models.ForeignKey(
+        Branch,
+        on_delete=models.CASCADE,
+        related_name='purchases'
+    )
+    vendor_name = models.CharField(max_length=255)
+    vendor_gstin = models.CharField(
+        max_length=15,
+        blank=True,
+        help_text="Vendor GSTIN (needed for ITC claim)"
+    )
+    invoice_number = models.CharField(max_length=100, blank=True)
+    purchase_date = models.DateField()
+    
+    # Financial fields
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    paid_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    status = models.CharField(
+        max_length=20,
+        choices=PurchaseStatus.choices,
+        default=PurchaseStatus.PENDING
+    )
+    
+    # GST fields
+    taxable_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal('0.00'))
+    cgst_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    sgst_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    total_gst = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'))
+    notes = models.TextField(blank=True)
+
+    @property
+    def balance_due(self):
+        """Calculate outstanding balance."""
+        from decimal import Decimal
+        try:
+            return Decimal(str(self.total_amount)) - Decimal(str(self.paid_amount))
+        except (ValueError, TypeError, Exception):
+            return Decimal('0')
+
+    @property
+    def is_fully_paid(self):
+        """Check if purchase is fully paid."""
+        return self.balance_due <= Decimal('0')
+
+    def _update_payment_status(self):
+        """Update status based on paid amount."""
+        if self.status == PurchaseStatus.CANCELLED:
+            return
+            
+        from decimal import Decimal
+        
+        try:
+            paid_dec = Decimal(str(self.paid_amount))
+            total_dec = Decimal(str(self.total_amount))
+        except (ValueError, TypeError, Exception):
+            paid_dec = Decimal('0')
+            total_dec = Decimal('0')
+        
+        if paid_dec >= total_dec and total_dec > 0:
+            self.status = PurchaseStatus.PAID
+        elif paid_dec > 0:
+            self.status = PurchaseStatus.PARTIAL
+        else:
+            self.status = PurchaseStatus.PENDING
+
+    def save(self, *args, **kwargs):
+        self._update_payment_status()
+        super().save(*args, **kwargs)
+
+    class Meta:
+        ordering = ['-purchase_date', '-created_at']
+
+    def __str__(self):
+        return f"Purchase {self.invoice_number} from {self.vendor_name}"
+
+    def calculate_gst_totals(self):
+        """Recalculate GST totals from line items."""
+        from django.db.models import Sum
+        totals = self.items.aggregate(
+            taxable=Sum('taxable_amount'),
+            cgst=Sum('cgst_amount'),
+            sgst=Sum('sgst_amount'),
+        )
+        self.taxable_amount = totals['taxable'] or Decimal('0.00')
+        self.cgst_amount = totals['cgst'] or Decimal('0.00')
+        self.sgst_amount = totals['sgst'] or Decimal('0.00')
+        self.total_gst = self.cgst_amount + self.sgst_amount
+        self._update_payment_status()
+
+
+class PurchasePayment(TimeStampedModel):
+    """
+    Record of a payment made towards a purchase.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    purchase = models.ForeignKey(
+        Purchase,
+        on_delete=models.CASCADE,
+        related_name='payments'
+    )
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    payment_method = models.CharField(
+        max_length=50,
+        choices=[
+            ('CASH', 'Cash'),
+            ('UPI', 'UPI'),
+            ('CARD', 'Credit/Debit Card'),
+            ('BANK_TRANSFER', 'Bank Transfer'),
+        ],
+        default='CASH'
+    )
+    reference = models.CharField(max_length=100, blank=True)
+    notes = models.TextField(blank=True)
+    paid_by = models.ForeignKey(
+        'core.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='purchase_payments_made'
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.payment_method} payment of {self.amount} for {self.purchase}"
+
+
+class PurchaseItem(TimeStampedModel):
+    """
+    Items included in a specific purchase.
+    Tracks GST per line for ITC calculation.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    purchase = models.ForeignKey(
+        Purchase,
+        on_delete=models.CASCADE,
+        related_name='items'
+    )
+    inventory_item = models.ForeignKey(
+        InventoryItem,
+        on_delete=models.PROTECT,
+        related_name='purchase_items'
+    )
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Cost per unit at the time of purchase"
+    )
+    total_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text="Total cost for this quantity"
+    )
+    # GST per line item
+    gst_rate = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal('18.00'),
+        help_text="GST rate % on this item"
+    )
+    taxable_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00'),
+        help_text="Taxable amount (total_price excluding GST)"
+    )
+    cgst_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00')
+    )
+    sgst_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=Decimal('0.00')
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.inventory_item.name} x{self.quantity} for Purchase {self.purchase.invoice_number}"
+

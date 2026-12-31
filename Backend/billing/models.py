@@ -9,9 +9,10 @@ Features:
 """
 
 from django.db import models
+from django.db.models import Sum
 from django.core.validators import MinValueValidator
 from django.utils import timezone
-from core.models import TimeStampedModel, Branch, User
+from core.models import TimeStampedModel, Branch, SystemSequence, User
 from core.utils import calculate_gst, is_interstate_supply
 from core.exceptions import InvoiceNumberConflict
 import uuid
@@ -41,7 +42,9 @@ class Invoice(TimeStampedModel):
     branch = models.ForeignKey(
         Branch,
         on_delete=models.PROTECT,
-        related_name='invoices'
+        related_name='invoices',
+        null=True,
+        blank=True
     )
     invoice_number = models.CharField(
         max_length=50,
@@ -49,11 +52,21 @@ class Invoice(TimeStampedModel):
         help_text="Auto-generated branch-scoped invoice number"
     )
     
-    # Job Reference
+    # Job Reference (optional - can bill without a job)
     job = models.ForeignKey(
         'jobs.JobCard',
+        on_delete=models.SET_NULL,
+        related_name='invoices',
+        null=True,
+        blank=True
+    )
+    customer = models.ForeignKey(
+        'customers.Customer',
         on_delete=models.PROTECT,
-        related_name='invoices'
+        related_name='invoices',
+        null=True,
+        blank=True,
+        help_text='Customer account linked to this invoice',
     )
     
     # Customer Details (snapshot at invoice time)
@@ -155,9 +168,12 @@ class Invoice(TimeStampedModel):
         indexes = [
             models.Index(fields=['branch', 'invoice_number']),
             models.Index(fields=['branch', 'status']),
+            models.Index(fields=['branch', 'invoice_date']),  # monthly report range scans
             models.Index(fields=['job']),
             models.Index(fields=['invoice_date']),
         ]
+        # GST Rule 58: retain tax records ~8 financial years — never hard-delete
+        # invoices (use InvoiceStatus.CANCELLED). See InvoiceViewSet.perform_destroy.
 
     def __str__(self):
         return f"{self.invoice_number} - {self.customer_name}"
@@ -165,55 +181,57 @@ class Invoice(TimeStampedModel):
     @property
     def balance_due(self):
         """Calculate outstanding balance."""
-        return self.total_amount - self.paid_amount
+        credited = self.credit_notes.aggregate(total=Sum('total_amount'))['total'] or Decimal('0')
+        return max(self.total_amount - self.paid_amount - credited, Decimal('0'))
 
     @property
     def is_fully_paid(self):
         """Check if invoice is fully paid."""
         return self.balance_due <= Decimal('0')
 
+    def get_universal_invoice_number(self):
+        """Generate a universal invoice number when no branch is assigned."""
+        prefix = "UNIV-INV-"
+        year = str(timezone.now().year)[-2:]
+        sequence = SystemSequence.next_value(f'universal-invoice:{year}')
+        return f"{prefix}{year}-{sequence:04d}"
+
     def save(self, *args, **kwargs):
+        # Keep the financial account link in sync for every creation path,
+        # including imports, admin actions, and demo data.
+        if not self.customer_id and self.job_id:
+            self.customer_id = self.job.customer_id
+
         # Generate invoice number if not set
         if not self.invoice_number:
-            self.invoice_number = self.branch.get_next_invoice_number()
-        
-        # Prevent modifications to finalized invoices
-        if self.pk and self.is_finalized:
-            # Only allow payment-related updates
-            allowed_fields = {'paid_amount', 'status', 'updated_at'}
-            if hasattr(self, '_dirty_fields'):
-                if not set(self._dirty_fields).issubset(allowed_fields):
-                    from core.exceptions import BusinessRuleViolation
-                    raise BusinessRuleViolation(
-                        "Finalized invoices cannot be modified."
-                    )
+            if self.branch:
+                self.invoice_number = self.branch.get_next_invoice_number()
+            else:
+                self.invoice_number = self.get_universal_invoice_number()
         
         super().save(*args, **kwargs)
 
     def calculate_totals(self):
-        """Recalculate all totals from line items."""
-        if self.is_finalized:
-            return
-        
+        """Recalculate all totals from line items (single aggregate query)."""
         two_places = Decimal('0.01')
-        
-        self.subtotal = Decimal('0.00')
-        self.cgst_total = Decimal('0.00')
-        self.sgst_total = Decimal('0.00')
-        self.igst_total = Decimal('0.00')
-        
-        for item in self.line_items.all():
-            self.subtotal += item.amount
-            self.cgst_total += item.cgst_amount
-            self.sgst_total += item.sgst_amount
-            self.igst_total += item.igst_amount
-        
+
+        totals = self.line_items.aggregate(
+            subtotal=Sum('amount'),
+            cgst_total=Sum('cgst_amount'),
+            sgst_total=Sum('sgst_amount'),
+            igst_total=Sum('igst_amount'),
+        )
+
+        self.subtotal = (totals['subtotal'] or Decimal('0')).quantize(two_places)
+        self.cgst_total = (totals['cgst_total'] or Decimal('0')).quantize(two_places)
+        self.sgst_total = (totals['sgst_total'] or Decimal('0')).quantize(two_places)
+        self.igst_total = (totals['igst_total'] or Decimal('0')).quantize(two_places)
+
         self.total_tax = self.cgst_total + self.sgst_total + self.igst_total
         self.total_amount = (
             self.subtotal + self.total_tax - self.discount_amount
         ).quantize(two_places)
-        
-        # Update status based on payments
+
         self._update_payment_status()
 
     def _update_payment_status(self):
@@ -225,88 +243,42 @@ class Invoice(TimeStampedModel):
             self.status = InvoiceStatus.PAID
         elif self.paid_amount > Decimal('0'):
             self.status = InvoiceStatus.PARTIAL
-        elif self.is_finalized:
-            self.status = InvoiceStatus.PENDING
         else:
-            self.status = InvoiceStatus.DRAFT
+            self.status = InvoiceStatus.PENDING
 
     def finalize(self, user):
         """
         Finalize the invoice, making it immutable.
         Only allowed for draft invoices.
         """
-        if self.is_finalized:
-            return
-        
-        if not self.line_items.exists():
-            from core.exceptions import BusinessRuleViolation
-            raise BusinessRuleViolation("Cannot finalize invoice without line items.")
-        
-        self.calculate_totals()
-        self.is_finalized = True
-        self.finalized_at = timezone.now()
-        self.finalized_by = user
-        self.status = InvoiceStatus.PENDING
-        self.save()
-        
-        # Log to audit
-        from audit.services import AuditLogService
-        AuditLogService.log(
-            user=user,
-            action='INVOICE_FINALIZED',
-            model_name='Invoice',
-            object_id=str(self.pk),
-            details={
-                'invoice_number': self.invoice_number,
-                'total_amount': str(self.total_amount),
-            }
-        )
+        from billing.application import BillingWorkflowService
 
-    def record_payment(self, amount, payment_method, user, reference='', notes=''):
+        return BillingWorkflowService.finalize(self, user)
+
+    def record_payment(
+        self,
+        amount,
+        payment_method,
+        user,
+        reference='',
+        notes='',
+        idempotency_key=None,
+    ):
         """
         Record a payment against this invoice.
         Returns the created Payment object.
         """
-        from django.db import transaction
-        
-        if amount <= 0:
-            from core.exceptions import BusinessRuleViolation
-            raise BusinessRuleViolation("Payment amount must be positive.")
-        
-        if self.status == InvoiceStatus.CANCELLED:
-            from core.exceptions import BusinessRuleViolation
-            raise BusinessRuleViolation("Cannot record payment on cancelled invoice.")
-        
-        with transaction.atomic():
-            payment = Payment.objects.create(
-                invoice=self,
-                amount=amount,
-                payment_method=payment_method,
-                reference=reference,
-                notes=notes,
-                received_by=user
-            )
-            
-            self.paid_amount += amount
-            self._update_payment_status()
-            self.save(update_fields=['paid_amount', 'status', 'updated_at'])
-            
-            # Log to audit
-            from audit.services import AuditLogService
-            AuditLogService.log(
-                user=user,
-                action='PAYMENT_RECEIVED',
-                model_name='Payment',
-                object_id=str(payment.pk),
-                details={
-                    'invoice_number': self.invoice_number,
-                    'amount': str(amount),
-                    'method': payment_method,
-                    'new_balance': str(self.balance_due),
-                }
-            )
-            
-            return payment
+        from billing.application import BillingWorkflowService
+
+        return BillingWorkflowService.record_payment(
+            self,
+            amount,
+            payment_method,
+            user,
+            reference=reference,
+            notes=notes,
+            idempotency_key=idempotency_key,
+        )
 
 
 class InvoiceLineItem(TimeStampedModel):
@@ -403,7 +375,7 @@ class InvoiceLineItem(TimeStampedModel):
         two_places = Decimal('0.01')
         
         self.amount = (
-            Decimal(str(self.quantity)) * self.unit_price
+            Decimal(str(self.quantity)) * Decimal(str(self.unit_price))
         ).quantize(two_places)
         
         # Apply discount
@@ -422,6 +394,10 @@ class InvoiceLineItem(TimeStampedModel):
         self.igst_amount = gst_calc['igst_amount']
         
         super().save(*args, **kwargs)
+        
+        # Clear prefetch cache so calculate_totals() queries fresh line items
+        if hasattr(self.invoice, '_prefetched_objects_cache'):
+            self.invoice._prefetched_objects_cache.pop('line_items', None)
         
         # Recalculate invoice totals
         self.invoice.calculate_totals()
@@ -469,6 +445,7 @@ class Payment(TimeStampedModel):
         blank=True,
         help_text="Transaction ID, UPI ref, Cheque number, etc."
     )
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True)
     
     # Notes
     notes = models.TextField(blank=True)
@@ -488,6 +465,13 @@ class Payment(TimeStampedModel):
     
     class Meta:
         ordering = ['-payment_date']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['invoice', 'idempotency_key'],
+                condition=models.Q(idempotency_key__isnull=False),
+                name='unique_invoice_payment_idempotency_key',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.invoice.invoice_number} - ₹{self.amount} ({self.payment_method})"
@@ -505,6 +489,7 @@ class CreditNote(TimeStampedModel):
         related_name='credit_notes'
     )
     credit_note_number = models.CharField(max_length=50, unique=True)
+    idempotency_key = models.CharField(max_length=128, null=True, blank=True)
     
     # Original Invoice
     invoice = models.ForeignKey(
@@ -532,6 +517,68 @@ class CreditNote(TimeStampedModel):
     
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['invoice', 'idempotency_key'],
+                condition=models.Q(idempotency_key__isnull=False),
+                name='unique_invoice_credit_note_idempotency_key',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.credit_note_number} - ₹{self.total_amount}"
+
+
+class InvoiceEditType(models.TextChoices):
+    """Types of invoice edits."""
+    CREATED = 'CREATED', 'Invoice Created'
+    LINE_ITEM_ADDED = 'LINE_ITEM_ADDED', 'Line Item Added'
+    LINE_ITEM_REMOVED = 'LINE_ITEM_REMOVED', 'Line Item Removed'
+    LINE_ITEM_UPDATED = 'LINE_ITEM_UPDATED', 'Line Item Updated'
+    AMOUNTS_UPDATED = 'AMOUNTS_UPDATED', 'Amounts Updated'
+    DETAILS_UPDATED = 'DETAILS_UPDATED', 'Details Updated'
+    STATUS_CHANGED = 'STATUS_CHANGED', 'Status Changed'
+    DOWNLOADED = 'DOWNLOADED', 'Invoice Downloaded'
+    CANCELLED = 'CANCELLED', 'Invoice Cancelled'
+
+
+class InvoiceEditHistory(TimeStampedModel):
+    """
+    Tracks every edit made to an invoice.
+    Displayed as a timeline similar to payment history.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.CASCADE,
+        related_name='edit_history'
+    )
+    edited_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name='invoice_edits'
+    )
+    edit_type = models.CharField(
+        max_length=30,
+        choices=InvoiceEditType.choices
+    )
+    summary = models.CharField(
+        max_length=500,
+        help_text="Human-readable description of the change"
+    )
+    old_values = models.JSONField(
+        null=True, blank=True,
+        help_text="Snapshot of values before the change"
+    )
+    new_values = models.JSONField(
+        null=True, blank=True,
+        help_text="Snapshot of values after the change"
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name_plural = 'Invoice edit histories'
+
+    def __str__(self):
+        return f"{self.invoice.invoice_number} - {self.get_edit_type_display()}"

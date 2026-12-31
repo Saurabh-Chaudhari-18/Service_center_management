@@ -9,23 +9,29 @@ Features:
 - Export to Excel/PDF
 """
 
-from rest_framework import viewsets, status
+from rest_framework import viewsets, status, serializers
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from django.db import models
-from django.db.models import Sum, Count, Avg, F, Q
+from django.db.models import Sum, Count, Avg, F, Q, ExpressionWrapper, DurationField
 from django.db.models.functions import TruncDate, TruncMonth
 from django.utils import timezone
 from datetime import timedelta
 from decimal import Decimal
 import io
 
-from core.permissions import CanViewReports
+from core.permissions import CanViewReports, get_scoped_branches
 from core.models import Branch
 
 
+class ReportResponseSerializer(serializers.Serializer):
+    """Named schema for dynamically assembled report responses."""
+
+
 class ReportsViewSet(viewsets.ViewSet):
+    serializer_class = ReportResponseSerializer
     """
     ViewSet for generating various reports.
     Only Owners, Managers, and Accountants can view reports.
@@ -34,7 +40,7 @@ class ReportsViewSet(viewsets.ViewSet):
 
     def get_accessible_branches(self):
         """Get branches accessible to current user."""
-        return self.request.user.get_accessible_branches()
+        return get_scoped_branches(self.request, self)
 
     def get_date_range(self):
         """Parse date range from query params."""
@@ -49,61 +55,98 @@ class ReportsViewSet(viewsets.ViewSet):
         return from_date, to_date
 
     @action(detail=False, methods=['get'])
+    def today(self, request):
+        """Late jobs, items to collect, today's money and money owed."""
+        from reports.today import build_today
+        return Response(build_today(request.user, self.get_accessible_branches()))
+
+    @action(detail=False, methods=['get'])
     def revenue(self, request):
         """
-        Branch-wise revenue report.
-        Returns revenue breakdown by branch and date.
+        Revenue report based on actual payments received.
+        Filters by payment_date so "Today" shows payments collected today.
         """
-        from billing.models import Invoice, InvoiceStatus
+        from billing.models import Payment, InvoiceStatus
         
         branches = self.get_accessible_branches()
         from_date, to_date = self.get_date_range()
         
-        # Get invoice data
-        invoices = Invoice.objects.filter(
-            branch__in=branches,
-            is_finalized=True,
-            invoice_date__gte=from_date,
-            invoice_date__lte=to_date
-        ).exclude(status=InvoiceStatus.CANCELLED)
+        # Query payments by payment_date (when money was actually collected)
+        payments = Payment.objects.filter(
+            invoice__branch__in=branches,
+            invoice__is_finalized=True,
+            payment_date__date__gte=from_date,
+            payment_date__date__lte=to_date,
+            is_verified=True,
+        ).exclude(invoice__status=InvoiceStatus.CANCELLED)
         
         # Summary by branch
-        branch_summary = invoices.values('branch', 'branch__name').annotate(
-            total_revenue=Sum('total_amount'),
-            total_collected=Sum('paid_amount'),
-            invoice_count=Count('id'),
-            cgst_total=Sum('cgst_total'),
-            sgst_total=Sum('sgst_total'),
-            igst_total=Sum('igst_total'),
-        ).order_by('branch__name')
+        branch_summary = payments.values(
+            'invoice__branch', 'invoice__branch__name'
+        ).annotate(
+            total_collected=Sum('amount'),
+            payment_count=Count('id'),
+        ).order_by('invoice__branch__name')
         
-        # Daily breakdown
-        daily_revenue = invoices.annotate(
-            date=TruncDate('invoice_date')
+        # Rename keys for frontend compatibility
+        branch_list = []
+        for b in branch_summary:
+            branch_list.append({
+                'branch': b['invoice__branch'],
+                'branch__name': b['invoice__branch__name'],
+                'total_revenue': b['total_collected'],
+                'invoice_count': b['payment_count'],
+            })
+        
+        # Daily breakdown by payment date
+        daily_revenue = payments.annotate(
+            date=TruncDate('payment_date')
         ).values('date').annotate(
-            revenue=Sum('total_amount'),
-            collected=Sum('paid_amount'),
+            revenue=Sum('amount'),
+            collected=Sum('amount'),
             count=Count('id')
         ).order_by('date')
         
         # Calculate totals
-        totals = invoices.aggregate(
-            total_revenue=Sum('total_amount'),
-            total_collected=Sum('paid_amount'),
-            total_outstanding=Sum(F('total_amount') - F('paid_amount')),
-            total_invoices=Count('id'),
-            total_tax=Sum('total_tax'),
+        totals = payments.aggregate(
+            total_revenue=Sum('amount'),
+            total_collected=Sum('amount'),
+            total_invoices=Count('invoice', distinct=True),
         )
+        # Fill None values with 0
+        totals = {k: v or 0 for k, v in totals.items()}
+        totals['total_outstanding'] = 0
+        totals['total_tax'] = 0
+        
+        # Recent payments detail (for owner visibility)
+        recent_payments = payments.select_related(
+            'invoice', 'received_by'
+        ).order_by('-payment_date')[:20]
+        
+        payments_detail = [
+            {
+                'id': str(p.id),
+                'payment_date': p.payment_date.isoformat(),
+                'amount': float(p.amount),
+                'payment_method': p.payment_method,
+                'reference': p.reference,
+                'invoice_number': p.invoice.invoice_number,
+                'received_by': p.received_by.get_full_name() or p.received_by.email,
+                'notes': p.notes,
+            }
+            for p in recent_payments
+        ]
         
         return Response({
             'from_date': str(from_date),
             'to_date': str(to_date),
-            'branches': list(branch_summary),
+            'branches': branch_list,
             'daily_breakdown': list(daily_revenue),
-            'totals': totals
+            'totals': totals,
+            'recent_payments': payments_detail,
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='pending-jobs')
     def pending_jobs(self, request):
         """
         Pending jobs analysis.
@@ -166,7 +209,7 @@ class ReportsViewSet(viewsets.ViewSet):
             'by_age': age_groups,
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='technician-productivity')
     def technician_productivity(self, request):
         """
         Technician productivity report.
@@ -178,52 +221,54 @@ class ReportsViewSet(viewsets.ViewSet):
         branches = self.get_accessible_branches()
         from_date, to_date = self.get_date_range()
         
-        # Get technicians in accessible branches
+        # Aggregate all technician metrics in one query to avoid N+1 report queries.
+        assigned_filter = Q(assigned_jobs__branch__in=branches)
+        completed_filter = assigned_filter & Q(
+            assigned_jobs__status=JobStatus.DELIVERED,
+            assigned_jobs__delivery_date__date__gte=from_date,
+            assigned_jobs__delivery_date__date__lte=to_date,
+        )
+        pending_filter = assigned_filter & ~Q(
+            assigned_jobs__status__in=[
+                JobStatus.DELIVERED, JobStatus.CANCELLED, JobStatus.REJECTED,
+            ]
+        )
+
+        completion_duration = ExpressionWrapper(
+            F('assigned_jobs__delivery_date') - F('assigned_jobs__created_at'),
+            output_field=DurationField(),
+        )
         technicians = User.objects.filter(
             role=Role.TECHNICIAN,
             branches__in=branches,
-            is_active=True
-        ).distinct()
-        
+            is_active=True,
+        ).distinct().annotate(
+            assigned_jobs_count=Count('assigned_jobs', filter=assigned_filter, distinct=True),
+            completed_jobs_count=Count('assigned_jobs', filter=completed_filter, distinct=True),
+            pending_jobs_count=Count('assigned_jobs', filter=pending_filter, distinct=True),
+            avg_completion_duration=Avg(completion_duration, filter=completed_filter),
+        ).order_by('-completed_jobs_count', 'first_name', 'last_name')
+
         productivity_data = []
-        
         for tech in technicians:
-            # Jobs assigned
-            assigned_jobs = JobCard.objects.filter(
-                assigned_technician=tech,
-                branch__in=branches
-            )
-            
-            # Completed in date range
-            completed = assigned_jobs.filter(
-                status=JobStatus.DELIVERED,
-                delivery_date__date__gte=from_date,
-                delivery_date__date__lte=to_date
-            )
-            
-            # Currently assigned (not completed)
-            current = assigned_jobs.exclude(
-                status__in=[JobStatus.DELIVERED, JobStatus.CANCELLED, JobStatus.REJECTED]
-            )
-            
+            avg_td = tech.avg_completion_duration
+            avg_completion_days = round(avg_td.total_seconds() / 86400, 1) if avg_td else 0
             productivity_data.append({
                 'technician_id': str(tech.id),
                 'technician_name': tech.get_full_name(),
-                'jobs_completed': completed.count(),
-                'jobs_in_progress': current.count(),
-                'total_assigned': assigned_jobs.count(),
+                'assigned_jobs': tech.assigned_jobs_count,
+                'completed_jobs': tech.completed_jobs_count,
+                'pending_jobs': tech.pending_jobs_count,
+                'avg_completion_days': avg_completion_days,
             })
-        
-        # Sort by jobs completed
-        productivity_data.sort(key=lambda x: x['jobs_completed'], reverse=True)
-        
+
         return Response({
             'from_date': str(from_date),
             'to_date': str(to_date),
             'technicians': productivity_data
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='inventory-consumption')
     def inventory_consumption(self, request):
         """
         Inventory consumption report.
@@ -282,7 +327,7 @@ class ReportsViewSet(viewsets.ViewSet):
             'totals': totals
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='low-stock')
     def low_stock(self, request):
         """
         Low stock report.
@@ -317,7 +362,7 @@ class ReportsViewSet(viewsets.ViewSet):
             'items': data
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='customer-analysis')
     def customer_analysis(self, request):
         """
         Customer analysis report.
@@ -361,7 +406,7 @@ class ReportsViewSet(viewsets.ViewSet):
             'top_customers': list(customers_with_revenue)
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='gst-summary')
     def gst_summary(self, request):
         """
         GST summary report for filing.
@@ -415,85 +460,128 @@ class ReportsViewSet(viewsets.ViewSet):
             'by_supply_type': list(supply_type)
         })
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='export-excel')
     def export_excel(self, request):
         """
-        Export report data to Excel.
+        Kick off an async Excel export. Returns a task_id immediately.
+        Poll GET /api/reports/export_status/?task_id=<id> for the download URL.
         """
         report_type = request.query_params.get('report', 'revenue')
-        
-        # Log export
+        from_date, to_date = self.get_date_range()
+        branch_ids = [str(b.id) for b in self.get_accessible_branches()]
+
         from audit.services import AuditLogService
         AuditLogService.log_export(
             user=request.user,
             export_type='EXCEL',
             report_name=report_type,
-            parameters=dict(request.query_params)
+            parameters=dict(request.query_params),
         )
+
+        from reports.tasks import generate_excel_report
+        task = generate_excel_report.delay(report_type, branch_ids, str(from_date), str(to_date))
+
+        return Response({
+            'task_id': task.id,
+            'status': 'pending',
+            'status_url': f'/api/reports/export_status/?task_id={task.id}',
+        })
+
+    @staticmethod
+    def _signed_download(url):
+        from django.conf import settings
+        from core.media import sign_media_url
+        return sign_media_url(url, url.removeprefix(settings.MEDIA_URL))
+
+    @action(detail=False, methods=['get'], url_path='export-status')
+    def export_status(self, request):
+        """
+        Poll the status of an async export task.
+        Returns {status, download_url} when complete.
+        """
+        task_id = request.query_params.get('task_id')
+        if not task_id:
+            raise ValidationError('task_id is required')
+
+        from celery.result import AsyncResult
+        result = AsyncResult(task_id)
+
+        if result.state == 'PENDING':
+            return Response({'status': 'pending'})
+        if result.state == 'STARTED' or result.state == 'RETRY':
+            return Response({'status': 'processing'})
+        if result.state == 'SUCCESS':
+            return Response({'status': 'complete', 'download_url': self._signed_download(result.get())})
+        # FAILURE
+        return Response(
+            {'status': 'failed', 'error': str(result.result)},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    @action(detail=False, methods=['get'], url_path='gstr1-export')
+    def gstr1_export(self, request):
+        """
+        Kick off an async CA-ready GSTR-1 Excel export.
+        Poll /api/reports/export_status/?task_id=<id> for the download URL.
+        """
+        from_date, to_date = self.get_date_range()
+        branch_ids = [str(b.id) for b in self.get_accessible_branches()]
+
+        from audit.services import AuditLogService
+        AuditLogService.log_export(
+            user=request.user,
+            export_type='EXCEL',
+            report_name='GSTR-1',
+            parameters=dict(request.query_params),
+        )
+
+        from reports.tasks import generate_gstr1_report
+        task = generate_gstr1_report.delay(branch_ids, str(from_date), str(to_date))
+
+        return Response({
+            'task_id': task.id,
+            'status': 'pending',
+            'status_url': f'/api/reports/export_status/?task_id={task.id}',
+        })
+
+    @action(detail=False, methods=['get'], url_path='net-profit')
+    def net_profit(self, request):
+        """
+        Net Profit calculation: Revenue - Expenses.
+        Used for the dashboard's financial overview.
+        """
+        from billing.models import Payment, InvoiceStatus
+        from expenses.models import Expense
         
-        try:
-            import openpyxl
-            from openpyxl.styles import Font, Alignment, Border, Side
-            from django.http import HttpResponse
-            
-            wb = openpyxl.Workbook()
-            ws = wb.active
-            ws.title = report_type.capitalize()
-            
-            # Get report data based on type
-            if report_type == 'revenue':
-                data = self.revenue(request).data
-                headers = ['Branch', 'Total Revenue', 'Collected', 'Outstanding', 'Invoices']
-                ws.append(headers)
-                for branch in data.get('branches', []):
-                    ws.append([
-                        branch.get('branch__name', ''),
-                        branch.get('total_revenue', 0),
-                        branch.get('total_collected', 0),
-                        float(branch.get('total_revenue', 0) or 0) - float(branch.get('total_collected', 0) or 0),
-                        branch.get('invoice_count', 0),
-                    ])
-            
-            elif report_type == 'pending_jobs':
-                data = self.pending_jobs(request).data
-                headers = ['Status', 'Count']
-                ws.append(headers)
-                for status in data.get('by_status', []):
-                    ws.append([status.get('status', ''), status.get('count', 0)])
-            
-            elif report_type == 'inventory':
-                data = self.inventory_consumption(request).data
-                headers = ['Item', 'SKU', 'Quantity Used', 'Total Value']
-                ws.append(headers)
-                for item in data.get('top_items', []):
-                    ws.append([
-                        item.get('inventory_item__name', ''),
-                        item.get('inventory_item__sku', ''),
-                        item.get('total_quantity', 0),
-                        item.get('total_value', 0),
-                    ])
-            
-            # Style header row
-            header_font = Font(bold=True)
-            for cell in ws[1]:
-                cell.font = header_font
-            
-            # Auto-adjust column widths
-            for column in ws.columns:
-                max_length = max(len(str(cell.value or '')) for cell in column)
-                ws.column_dimensions[column[0].column_letter].width = max_length + 2
-            
-            # Save to response
-            response = HttpResponse(
-                content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-            )
-            response['Content-Disposition'] = f'attachment; filename="{report_type}_report.xlsx"'
-            wb.save(response)
-            
-            return response
-            
-        except ImportError:
-            return Response(
-                {'error': 'Excel export requires openpyxl library.'},
-                status=status.HTTP_501_NOT_IMPLEMENTED
-            )
+        branches = self.get_accessible_branches()
+        from_date, to_date = self.get_date_range()
+
+        # Revenue = Sum of verified payments
+        revenue = Payment.objects.filter(
+            invoice__branch__in=branches,
+            invoice__is_finalized=True,
+            payment_date__date__gte=from_date,
+            payment_date__date__lte=to_date,
+            is_verified=True
+        ).exclude(
+            invoice__status=InvoiceStatus.CANCELLED
+        ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
+        # Expenses = Sum of expense amounts
+        expenses_total = Expense.objects.filter(
+            branch__in=branches,
+            expense_date__gte=from_date,
+            expense_date__lte=to_date
+        ).aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
+        net_profit = revenue - expenses_total
+
+        return Response({
+            'from_date': str(from_date),
+            'to_date': str(to_date),
+            'revenue': revenue,
+            'expenses': expenses_total,
+            'net_profit': net_profit,
+            'profit_margin': round(float(net_profit) / float(revenue) * 100, 1) if revenue > 0 else 0
+        })
+

@@ -1,9 +1,16 @@
 """
 Notification services for sending SMS, WhatsApp, and internal alerts.
+
+SMS  → TextBee.dev  (free, uses your Android phone's SIM card)
+WA   → Twilio       (paid, configured separately via TWILIO_* env vars)
 """
 
 import logging
 from django.conf import settings
+from django.core.mail import EmailMessage
+from django.db import transaction
+from django.template.loader import render_to_string
+from core.features import branch_has_feature
 from notifications.models import (
     NotificationLog, NotificationTemplate, NotificationType,
     NotificationChannel, InternalAlert
@@ -21,15 +28,17 @@ class NotificationService:
     @staticmethod
     def on_job_created(job):
         """Send notification when a job is created."""
-        NotificationService._send_customer_notification(
+        return NotificationService._send_customer_notification(
             job=job,
             notification_type=NotificationType.JOB_CREATED,
             context={
                 'customer_name': job.customer.get_full_name(),
                 'job_number': job.job_number,
-                'branch_name': job.branch.name,
+                'branch_name': job.branch.name if job.branch else 'Service Center',
                 'device': f"{job.brand} {job.model}",
-            }
+                'tracking_pin': getattr(job, 'tracking_pin', '') or '',
+            },
+            job_pdf_filename=f"{job.job_number.replace('/', '-')}.pdf",
         )
 
     @staticmethod
@@ -49,9 +58,10 @@ class NotificationService:
             context = {
                 'customer_name': job.customer.get_full_name(),
                 'job_number': job.job_number,
-                'branch_name': job.branch.name,
+                'branch_name': job.branch.name if job.branch else 'Service Center',
                 'device': f"{job.brand} {job.model}",
                 'status': new_status.label,
+                'amount': str(job.estimated_cost or 0),
             }
             
             if new_status == JobStatus.ESTIMATE_SHARED and job.estimated_cost:
@@ -64,9 +74,9 @@ class NotificationService:
             )
 
     @staticmethod
-    def send_delivery_otp(job):
+    def send_delivery_otp(job, raw_otp):
         """Send delivery OTP to customer."""
-        NotificationService._send_customer_notification(
+        return NotificationService._send_customer_notification(
             job=job,
             notification_type=NotificationType.DELIVERY_OTP,
             context={
@@ -74,7 +84,7 @@ class NotificationService:
                 'job_number': job.job_number,
                 'branch_name': job.branch.name,
                 'device': f"{job.brand} {job.model}",
-                'otp': job.delivery_otp,
+                'otp': raw_otp,
             }
         )
 
@@ -102,10 +112,25 @@ class NotificationService:
             invoice=invoice,
             context={
                 'customer_name': invoice.customer_name,
-                'job_number': invoice.job.job_number,
+                'job_number': invoice.job.job_number if invoice.job else '',
                 'invoice_number': invoice.invoice_number,
                 'amount': str(payment.amount),
-                'branch_name': invoice.branch.name,
+                'branch_name': invoice.branch.name if invoice.branch else '',
+            }
+        )
+
+    @staticmethod
+    def on_invoice_created(invoice):
+        """Send notification when a new invoice is finalized (PDF generated)."""
+        NotificationService._send_customer_notification(
+            job=invoice.job,
+            notification_type=NotificationType.CUSTOM,  # No explicit enum yet, reusing CUSTOM or create a new message
+            invoice=invoice,
+            context={
+                'customer_name': invoice.customer_name,
+                'job_number': invoice.job.job_number if invoice.job else '',
+                'invoice_number': invoice.invoice_number,
+                'branch_name': invoice.branch.name if invoice.branch else '',
             }
         )
 
@@ -151,30 +176,93 @@ class NotificationService:
             invoice=invoice,
             context={
                 'customer_name': invoice.customer_name,
-                'job_number': invoice.job.job_number,
+                'job_number': invoice.job.job_number if invoice.job else '',
                 'invoice_number': invoice.invoice_number,
                 'amount': str(invoice.balance_due),
-                'branch_name': invoice.branch.name,
+                'branch_name': invoice.branch.name if invoice.branch else '',
             }
         )
 
     @staticmethod
-    def _send_customer_notification(job, notification_type, context, invoice=None):
+    def on_credit_note_issued(credit_note):
+        """Notify the customer and attach the credit-note PDF to email."""
+        invoice = credit_note.invoice
+        return NotificationService._send_customer_notification(
+            job=invoice.job,
+            notification_type=NotificationType.CREDIT_NOTE_ISSUED,
+            invoice=invoice,
+            credit_note=credit_note,
+            context={
+                'customer_name': invoice.customer_name,
+                'job_number': invoice.job.job_number if invoice.job else '',
+                'invoice_number': invoice.invoice_number,
+                'credit_note_number': credit_note.credit_note_number,
+                'amount': str(credit_note.total_amount),
+                'branch_name': credit_note.branch.name,
+            },
+        )
+
+    @staticmethod
+    def _send_customer_notification(
+        job,
+        notification_type,
+        context,
+        invoice=None,
+        credit_note=None,
+        job_pdf=None,
+        job_pdf_filename=None,
+    ):
         """
         Internal method to send notification to customer.
         Tries WhatsApp first (if enabled), then SMS.
         """
-        customer = job.customer
-        branch = job.branch
+        customer = job.customer if job else getattr(invoice, 'customer', None)
+        branch = job.branch if job else getattr(invoice, 'branch', None)
+        recipient_name = customer.get_full_name() if customer else getattr(invoice, 'customer_name', '')
+        recipient_mobile = customer.mobile if customer else getattr(invoice, 'customer_mobile', '')
+        recipient_email = customer.email if customer else getattr(invoice, 'customer_email', '')
+        if customer is None and not recipient_email:
+            logger.info("Notification skipped because no linked customer or invoice email is available.")
+            return {'queued': 0, 'failed': 0, 'channels': [], 'reason': 'no_customer_channel'}
+
+        # Universal records (branch=null) have no branch settings — skip mobile notifications
+        if branch is None:
+            reference = job.job_number if job else getattr(invoice, 'invoice_number', '')
+            logger.info(
+                f"Record {reference} has no branch assigned (Universal). "
+                "Skipping mobile notifications; email-only if customer has email."
+            )
+            channels_to_try = [NotificationChannel.EMAIL] if recipient_email else []
+        else:
+            channels_to_try = []
+            # Delivery needs the OTP, so it is sent even when messages are off.
+            may_message = customer and (
+                notification_type == NotificationType.DELIVERY_OTP
+                or branch_has_feature(branch, 'customer_messages')
+            )
+            if may_message and branch.whatsapp_enabled and customer.whatsapp_enabled:
+                channels_to_try.append(NotificationChannel.WHATSAPP)
+            if may_message and branch.sms_enabled and customer.sms_enabled:
+                channels_to_try.append(NotificationChannel.SMS)
+            if recipient_email:
+                channels_to_try.append(NotificationChannel.EMAIL)
         
-        channels_to_try = []
-        if branch.whatsapp_enabled and customer.whatsapp_enabled:
-            channels_to_try.append(NotificationChannel.WHATSAPP)
-        if branch.sms_enabled and customer.sms_enabled:
-            channels_to_try.append(NotificationChannel.SMS)
-        
+        result = {'queued': 0, 'failed': 0, 'channels': [], 'reason': ''}
+        if not channels_to_try:
+            result['reason'] = 'no_enabled_channel'
+
         for channel in channels_to_try:
             try:
+                existing = NotificationLog.objects.filter(
+                    credit_note=credit_note,
+                    notification_type=notification_type,
+                    channel=channel,
+                ).order_by('-created_at').first() if credit_note else None
+                if existing and existing.status in ('PENDING', 'SENT'):
+                    result['channels'].append(channel)
+                    result['queued'] += int(existing.status == 'PENDING')
+                    continue
+
                 # Get template
                 template = NotificationTemplate.objects.filter(
                     branch=branch,
@@ -191,34 +279,79 @@ class NotificationService:
                 else:
                     message = template.render(context)
                 
-                # Create log entry
+                # Persist the log row first — this is the durability record.
+                # The actual send is dispatched to a Celery worker so it never
+                # blocks the request thread.
+                default_subject = (
+                    f"Job Card {job.job_number} - Device Received"
+                    if notification_type == NotificationType.JOB_CREATED and job
+                    else f"Credit Note {credit_note.credit_note_number}"
+                    if credit_note
+                    else f"Invoice {invoice.invoice_number}"
+                    if invoice and not job
+                    else f"Update on Job {job.job_number}"
+                    if job
+                    else 'Service Center Notification'
+                )
+                subject = template.subject if template and template.subject else default_subject
+                html_message = ''
+                if channel == NotificationChannel.EMAIL:
+                    html_message = render_to_string(
+                        'emails/job_notification.html',
+                        {
+                            'branch': branch,
+                            'message': message,
+                            'job_number': context.get('job_number'),
+                            'device': context.get('device'),
+                            'invoice_number': context.get('invoice_number'),
+                            'amount': context.get('amount'),
+                        },
+                    )
+
                 log = NotificationLog.objects.create(
                     branch=branch,
                     notification_type=notification_type,
                     channel=channel,
-                    recipient_mobile=customer.mobile,
-                    recipient_name=customer.get_full_name(),
+                    recipient_mobile=recipient_mobile,
+                    recipient_email=recipient_email if channel == NotificationChannel.EMAIL else '',
+                    recipient_name=recipient_name,
+                    subject=subject,
                     message=message,
                     job=job,
                     invoice=invoice,
-                    status='PENDING'
+                    credit_note=credit_note,
+                    status='PENDING',
+                    delivery_context={'html_message': html_message},
                 )
-                
-                # Send via appropriate provider
-                if channel == NotificationChannel.WHATSAPP:
-                    NotificationService._send_whatsapp(
-                        customer.mobile, message, log
-                    )
-                elif channel == NotificationChannel.SMS:
-                    NotificationService._send_sms(
-                        customer.mobile, message, log
-                    )
-                
-                # Only send via first available channel
-                break
-                
+                result['channels'].append(channel)
+
+                # The row is the transactional outbox record. Publish only
+                # after commit; if publishing fails it remains PENDING with no
+                # dispatch timestamp and the periodic dispatcher will recover it.
+                if (
+                    channel == NotificationChannel.WHATSAPP
+                    and NotificationChannel.SMS in channels_to_try
+                ):
+                    channels_to_try.remove(NotificationChannel.SMS)
+
+                log_id = log.pk
+
+                def publish_after_commit(notification_id=log_id):
+                    from notifications.tasks import enqueue_notification
+
+                    enqueue_notification(notification_id)
+
+                transaction.on_commit(publish_after_commit, robust=True)
+                result['queued'] += 1
+                continue
             except Exception as e:
                 logger.error(f"Failed to send {channel} notification: {str(e)}")
+                # Outbox construction is part of the surrounding business
+                # transaction. Broker/provider outages happen later in workers;
+                # a persistence or rendering failure here must not silently
+                # commit a business event with no durable notification record.
+                raise
+        return result
 
     @staticmethod
     def _get_default_message(notification_type, context):
@@ -249,6 +382,10 @@ class NotificationService:
                 "Dear {customer_name}, your device has been delivered. "
                 "Job: {job_number}. Thank you for choosing {branch_name}!"
             ),
+            NotificationType.CUSTOM: (
+                "Dear {customer_name}, your invoice {invoice_number} is generated. "
+                "Thank you for choosing {branch_name}!"
+            ),
             NotificationType.PAYMENT_RECEIVED: (
                 "Dear {customer_name}, payment of Rs.{amount} received. "
                 "Invoice: {invoice_number}. Thank you!"
@@ -256,6 +393,10 @@ class NotificationService:
             NotificationType.PAYMENT_REMINDER: (
                 "Dear {customer_name}, payment reminder for Invoice {invoice_number}. "
                 "Outstanding amount: Rs.{amount}. Please clear at your earliest."
+            ),
+            NotificationType.CREDIT_NOTE_ISSUED: (
+                "Dear {customer_name}, Credit Note {credit_note_number} for Rs.{amount} "
+                "has been issued against Invoice {invoice_number}. Contact {branch_name} if you have questions."
             ),
         }
         
@@ -267,58 +408,225 @@ class NotificationService:
     @staticmethod
     def _send_sms(mobile, message, log):
         """
-        Send SMS via configured provider.
-        Placeholder implementation - integrate with actual SMS provider.
+        Send SMS via TextBee.dev Android SMS Gateway (Free).
+
+        TextBee routes the SMS through an Android phone you own,
+        using your local SIM card — so no per-message charges.
+
+        Prerequisites:
+          - Set TEXTBEE_API_KEY and TEXTBEE_DEVICE_ID in your .env file.
+          - Install the TextBee app on your Android device and register it
+            at https://textbee.dev.
         """
-        api_key = getattr(settings, 'SMS_API_KEY', '')
-        
-        if not api_key:
-            logger.warning("SMS API key not configured. Message not sent.")
-            log.mark_failed("SMS API key not configured")
+        import requests as http_client
+
+        api_key   = getattr(settings, 'TEXTBEE_API_KEY', '')
+        device_id = getattr(settings, 'TEXTBEE_DEVICE_ID', '')
+
+        if not api_key or not device_id:
+            logger.warning(
+                "TextBee SMS credentials not configured "
+                "(TEXTBEE_API_KEY or TEXTBEE_DEVICE_ID missing). "
+                "Message logged but not sent."
+            )
+            log.mark_failed("TextBee credentials not configured")
             return
-        
+
+        # Ensure mobile has +91 India country code
+        formatted_mobile = mobile if str(mobile).startswith('+') else f"+91{mobile}"
+
+        url = f"https://api.textbee.dev/api/v1/gateway/devices/{device_id}/send-sms"
+        headers = {
+            "x-api-key": api_key,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "recipients": [formatted_mobile],
+            "message": message,
+        }
+
+        logger.info(
+            f"[TextBee] Sending SMS to {formatted_mobile} | "
+            f"Notification type: {log.notification_type}"
+        )
+
         try:
-            # Placeholder for actual SMS provider integration
-            # Example providers: MSG91, Twilio, TextLocal
-            
-            # Simulate sending
-            logger.info(f"Sending SMS to {mobile}: {message[:50]}...")
-            
-            # In production, replace with actual API call:
-            # response = requests.post(
-            #     'https://api.smsprovider.com/send',
-            #     data={'mobile': mobile, 'message': message, 'apikey': api_key}
-            # )
-            
-            log.mark_sent({'provider': 'mock', 'status': 'sent'})
-            
+            response = http_client.post(url, json=payload, headers=headers, timeout=15)
+            response.raise_for_status()          # raises for 4xx / 5xx
+            result = response.json()
+
+            log.mark_sent({
+                'provider': 'textbee',
+                'status': 'sent',
+                'response': result,
+            })
+            logger.info(
+                f"[TextBee] SMS delivered to {formatted_mobile}. "
+                f"Response: {result}"
+            )
+
+        except http_client.exceptions.Timeout:
+            msg = "TextBee API request timed out after 15 seconds"
+            logger.error(f"[TextBee] {msg}")
+            log.mark_failed(msg)
+
+        except http_client.exceptions.HTTPError as e:
+            msg = f"TextBee API returned error: {e.response.status_code} — {e.response.text}"
+            logger.error(f"[TextBee] {msg}")
+            log.mark_failed(msg)
+
         except Exception as e:
-            logger.error(f"SMS sending failed: {str(e)}")
-            log.mark_failed(str(e))
+            msg = f"Unexpected error sending SMS via TextBee: {str(e)}"
+            logger.error(f"[TextBee] {msg}")
+            log.mark_failed(msg)
+
 
     @staticmethod
     def _send_whatsapp(mobile, message, log):
         """
-        Send WhatsApp message via configured provider.
-        Placeholder implementation - integrate with actual WhatsApp provider.
+        Send WhatsApp message via the configured provider.
+
+        WHATSAPP_PROVIDER=cloud  → Meta WhatsApp Cloud API (free 1k conv/month)
+        WHATSAPP_PROVIDER=twilio → Twilio (paid)
         """
-        api_key = getattr(settings, 'WHATSAPP_API_KEY', '')
-        
-        if not api_key:
-            logger.warning("WhatsApp API key not configured. Message not sent.")
-            log.mark_failed("WhatsApp API key not configured")
+        provider = getattr(settings, 'WHATSAPP_PROVIDER', 'cloud')
+        clean_mobile = str(mobile).strip()
+        formatted_mobile = clean_mobile if clean_mobile.startswith('+') else f"+91{clean_mobile}"
+
+        if provider == 'cloud':
+            NotificationService._send_whatsapp_cloud(formatted_mobile, message, log)
+        else:
+            NotificationService._send_whatsapp_twilio(formatted_mobile, message, log)
+
+    @staticmethod
+    def _send_whatsapp_cloud(formatted_mobile, message, log):
+        """Send via Meta WhatsApp Cloud API — free 1k conversations/month."""
+        import requests as http_client
+
+        token = getattr(settings, 'WHATSAPP_CLOUD_TOKEN', '')
+        phone_number_id = getattr(settings, 'WHATSAPP_PHONE_NUMBER_ID', '')
+
+        if not (token and phone_number_id):
+            logger.warning("WhatsApp Cloud credentials not configured (WHATSAPP_CLOUD_TOKEN / WHATSAPP_PHONE_NUMBER_ID missing).")
+            log.mark_failed("WhatsApp Cloud credentials not configured")
             return
-        
+
+        url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": formatted_mobile,
+            "type": "text",
+            "text": {"body": str(message)},
+        }
+
         try:
-            # Placeholder for actual WhatsApp provider integration
-            # Example providers: Twilio, WATI, Gupshup
+            resp = http_client.post(
+                url,
+                json=payload,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            result = resp.json()
+            msg_id = (result.get("messages") or [{}])[0].get("id", "")
+            log.mark_sent({"provider": "wa_cloud", "id": msg_id})
+            logger.info(f"[WA Cloud] Sent to {formatted_mobile} id={msg_id}")
+
+        except http_client.exceptions.Timeout:
+            msg = "WhatsApp Cloud API timed out after 15 s"
+            logger.error(f"[WA Cloud] {msg}")
+            log.mark_failed(msg)
+
+        except http_client.exceptions.HTTPError as e:
+            msg = f"WhatsApp Cloud API error {e.response.status_code}: {e.response.text[:200]}"
+            logger.error(f"[WA Cloud] {msg}")
+            log.mark_failed(msg)
+
+        except Exception as e:
+            logger.error(f"[WA Cloud] Unexpected error: {e}")
+            log.mark_failed(str(e))
+
+    @staticmethod
+    def _send_whatsapp_twilio(formatted_mobile, message, log):
+        """Send via Twilio WhatsApp (paid fallback)."""
+        account_sid = getattr(settings, 'TWILIO_ACCOUNT_SID', '')
+        auth_token = getattr(settings, 'TWILIO_AUTH_TOKEN', '')
+        from_number = getattr(settings, 'TWILIO_WHATSAPP_FROM', '')
+
+        if not all([account_sid, auth_token, from_number]):
+            logger.warning("Twilio WhatsApp credentials not configured.")
+            log.mark_failed("Twilio WhatsApp credentials not configured")
+            return
+
+        try:
+            from twilio.rest import Client
+            client = Client(account_sid, auth_token)
+            whatsapp_to = f"whatsapp:{formatted_mobile}"
+            clean_from = str(from_number).strip()
+            whatsapp_from = clean_from if clean_from.startswith('whatsapp:') else f"whatsapp:{clean_from}"
+
+            response = client.messages.create(body=str(message), from_=whatsapp_from, to=whatsapp_to)
+            log.mark_sent({'provider': 'twilio', 'status': response.status, 'sid': response.sid})
+            logger.info(f"[Twilio WA] Sent to {formatted_mobile} sid={response.sid}")
+
+        except Exception as e:
+            logger.error(f"[Twilio WA] Failed: {e}")
+            log.mark_failed(str(e))
+
+    @staticmethod
+    def _send_email(
+        email_address,
+        subject,
+        message,
+        log,
+        html_message=None,
+        invoice=None,
+        credit_note=None,
+        job_pdf=None,
+        job_pdf_filename=None,
+    ):
+        """Send Email via Django SMTP with optional HTML formatting and attachments."""
+        if not settings.EMAIL_HOST_USER:
+            logger.warning("Email credentials not configured. Message logged but not sent.")
+            if log:
+                log.mark_failed("Email credentials not configured")
+            return
             
-            logger.info(f"Sending WhatsApp to {mobile}: {message[:50]}...")
+        try:
+            from django.core.mail import EmailMultiAlternatives
             
-            # In production, replace with actual API call
+            email = EmailMultiAlternatives(
+                subject=subject,
+                body=message,
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                to=[email_address]
+            )
             
-            log.mark_sent({'provider': 'mock', 'status': 'sent'})
+            if html_message:
+                email.attach_alternative(html_message, "text/html")
+            
+            # Attach Invoice PDF if present
+            if invoice:
+                from billing.services import InvoiceService
+                pdf_content = InvoiceService.generate_invoice_pdf(invoice)
+                email.attach(f"{invoice.invoice_number}.pdf", pdf_content, 'application/pdf')
+
+            if credit_note:
+                from billing.services import CreditNoteService
+                pdf_content = CreditNoteService.generate_pdf(credit_note)
+                email.attach(f"{credit_note.credit_note_number}.pdf", pdf_content, 'application/pdf')
+            
+            # Attach Job Card PDF if present
+            if job_pdf:
+                filename = job_pdf_filename or "job_card.pdf"
+                email.attach(filename, job_pdf, 'application/pdf')
+                
+            logger.info(f"Sending Email to {email_address}...")
+            email.send(fail_silently=False)
+            if log:
+                log.mark_sent({'provider': 'django_smtp', 'status': 'sent'})
             
         except Exception as e:
-            logger.error(f"WhatsApp sending failed: {str(e)}")
-            log.mark_failed(str(e))
+            logger.error(f"Email sending failed: {str(e)}")
+            if log:
+                log.mark_failed(str(e))

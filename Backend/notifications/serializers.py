@@ -47,6 +47,7 @@ class NotificationLogSerializer(serializers.ModelSerializer):
             'recipient_mobile', 'recipient_email', 'recipient_name',
             'subject', 'message',
             'job', 'job_number', 'invoice', 'invoice_number',
+            'credit_note',
             'status', 'error_message', 'retry_count',
             'created_at'
         ]
@@ -76,7 +77,11 @@ class InternalAlertSerializer(serializers.ModelSerializer):
 
 class SendNotificationSerializer(serializers.Serializer):
     """Serializer for sending custom notifications."""
-    channel = serializers.ChoiceField(choices=NotificationChannel.choices)
+    channel = serializers.ChoiceField(choices=[
+        (NotificationChannel.SMS, NotificationChannel.SMS.label),
+        (NotificationChannel.WHATSAPP, NotificationChannel.WHATSAPP.label),
+        (NotificationChannel.EMAIL, NotificationChannel.EMAIL.label),
+    ])
     recipient_mobile = serializers.CharField(required=False, allow_blank=True)
     recipient_email = serializers.EmailField(required=False, allow_blank=True)
     recipient_name = serializers.CharField(required=False, allow_blank=True)

@@ -31,6 +31,10 @@ class InvoiceService:
             # Fallback if reportlab not installed
             return InvoiceService._generate_text_invoice(invoice)
 
+        def money(amount):
+            # The built-in PDF fonts have no rupee sign and print a black box.
+            return format_indian_currency(amount).replace('₹', 'Rs. ')
+
         buffer = BytesIO()
         doc = SimpleDocTemplate(
             buffer,
@@ -53,17 +57,28 @@ class InvoiceService:
             spaceAfter=10
         )
         
-        # Header with organization details
+        # Header with branch details
         branch = invoice.branch
-        org = branch.organization
-        
-        header_data = [
-            [Paragraph(f"<b>{org.legal_name}</b>", styles['Heading2'])],
-            [f"{branch.address_line1}"],
-            [f"{branch.city}, {branch.state} - {branch.pincode}"],
-            [f"GSTIN: {branch.gstin}"],
-            [f"Phone: {branch.phone}"],
-        ]
+        if branch:
+            header_data = [
+                [Paragraph(f"<b>{branch.name}</b>", styles['Heading2'])],
+                [f"{branch.address_line1}"],
+                [f"{branch.city}, {branch.state} - {branch.pincode}"],
+                [f"GSTIN: {branch.gstin}"],
+                [f"Phone: {branch.phone}"],
+            ]
+        else:
+            # Universal invoice — use info from fallback branch
+            from core.models import Branch as BranchModel
+            fallback_branch = BranchModel.objects.first()
+            branch_name = fallback_branch.name if fallback_branch else "Service Center"
+            header_data = [
+                [Paragraph(f"<b>{branch_name}</b>", styles['Heading2'])],
+                [f"{fallback_branch.address_line1}" if fallback_branch else ""],
+                [f"{fallback_branch.city}, {fallback_branch.state} - {fallback_branch.pincode}" if fallback_branch else ""],
+                [f"GSTIN: {fallback_branch.gstin}" if fallback_branch and fallback_branch.gstin else ""],
+                [f"Phone: {fallback_branch.phone}" if fallback_branch else ""],
+            ]
         
         header_table = Table(header_data, colWidths=[doc.width])
         header_table.setStyle(TableStyle([
@@ -78,10 +93,19 @@ class InvoiceService:
         elements.append(Spacer(1, 5*mm))
         
         # Invoice details
+        job_number = invoice.job.job_number if invoice.job else 'N/A'
         invoice_details = [
             ["Invoice Number:", invoice.invoice_number, "Invoice Date:", str(invoice.invoice_date)],
-            ["Job Number:", invoice.job.job_number, "Due Date:", str(invoice.due_date or 'N/A')],
+            ["Job Number:", job_number, "Due Date:", str(invoice.due_date or 'N/A')],
         ]
+        if invoice.is_interstate:
+            from core.utils import format_place_of_supply
+            invoice_details.append([
+                "Place of Supply:",
+                format_place_of_supply(invoice.customer_state_code),
+                "",
+                "",
+            ])
         
         details_table = Table(invoice_details, colWidths=[doc.width/4]*4)
         details_table.setStyle(TableStyle([
@@ -122,8 +146,8 @@ class InvoiceService:
                 item.hsn_sac_code or '-',
                 str(item.quantity),
                 item.unit,
-                format_indian_currency(item.unit_price),
-                format_indian_currency(item.amount),
+                money(item.unit_price),
+                money(item.amount),
             ])
         
         items_table = Table(item_data, colWidths=[
@@ -143,22 +167,22 @@ class InvoiceService:
         
         # Totals
         totals_data = [
-            ['Subtotal:', format_indian_currency(invoice.subtotal)],
+            ['Subtotal:', money(invoice.subtotal)],
         ]
         
         if invoice.is_interstate:
-            totals_data.append([f'IGST ({invoice.line_items.first().gst_rate}%):', format_indian_currency(invoice.igst_total)])
+            totals_data.append([f'IGST ({invoice.line_items.first().gst_rate}%):', money(invoice.igst_total)])
         else:
             cgst_rate = invoice.line_items.first().cgst_rate if invoice.line_items.exists() else Decimal('9')
-            totals_data.append([f'CGST ({cgst_rate}%):', format_indian_currency(invoice.cgst_total)])
-            totals_data.append([f'SGST ({cgst_rate}%):', format_indian_currency(invoice.sgst_total)])
+            totals_data.append([f'CGST ({cgst_rate}%):', money(invoice.cgst_total)])
+            totals_data.append([f'SGST ({cgst_rate}%):', money(invoice.sgst_total)])
         
         if invoice.discount_amount > 0:
-            totals_data.append(['Discount:', f'-{format_indian_currency(invoice.discount_amount)}'])
+            totals_data.append(['Discount:', f'-{money(invoice.discount_amount)}'])
         
-        totals_data.append(['Total:', format_indian_currency(invoice.total_amount)])
-        totals_data.append(['Paid:', format_indian_currency(invoice.paid_amount)])
-        totals_data.append(['Balance Due:', format_indian_currency(invoice.balance_due)])
+        totals_data.append(['Total:', money(invoice.total_amount)])
+        totals_data.append(['Paid:', money(invoice.paid_amount)])
+        totals_data.append(['Balance Due:', money(invoice.balance_due)])
         
         totals_table = Table(totals_data, colWidths=[doc.width*0.7, doc.width*0.3])
         totals_table.setStyle(TableStyle([
@@ -170,6 +194,23 @@ class InvoiceService:
         ]))
         elements.append(totals_table)
         elements.append(Spacer(1, 10*mm))
+
+        from billing.upi import build_upi_link
+        upi_link = build_upi_link(invoice)
+        if upi_link:
+            from xml.sax.saxutils import escape
+            from reportlab.graphics.barcode.qr import QrCodeWidget
+            from reportlab.graphics.shapes import Drawing
+            qr = Drawing(35*mm, 35*mm)
+            qr.add(QrCodeWidget(upi_link, barLevel='M', barWidth=35*mm, barHeight=35*mm))
+            upi_table = Table([[qr, Paragraph(
+                f"<b>Scan to pay {money(invoice.balance_due)}</b><br/>"
+                f"Use any UPI app<br/>UPI ID: {escape(branch.effective_upi_id)}",
+                styles['Normal'],
+            )]], colWidths=[40*mm, doc.width - 40*mm])
+            upi_table.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE')]))
+            elements.append(upi_table)
+            elements.append(Spacer(1, 5*mm))
         
         # Terms & Conditions
         if invoice.terms_and_conditions:
@@ -203,7 +244,7 @@ class InvoiceService:
             f"",
             f"Invoice Number: {invoice.invoice_number}",
             f"Invoice Date: {invoice.invoice_date}",
-            f"Job Number: {invoice.job.job_number}",
+            f"Job Number: {invoice.job.job_number if invoice.job else 'N/A'}",
             f"",
             f"Bill To:",
             f"  {invoice.customer_name}",
@@ -308,3 +349,50 @@ class InvoiceService:
         invoice.save()
         
         return invoice
+
+
+class CreditNoteService:
+    """Generate the customer-facing credit-note document."""
+
+    @staticmethod
+    def generate_pdf(note):
+        try:
+            from reportlab.lib.pagesizes import A4
+            from reportlab.pdfgen import canvas
+        except ImportError:
+            return CreditNoteService._generate_text(note)
+
+        buffer = BytesIO()
+        pdf = canvas.Canvas(buffer, pagesize=A4)
+        lines = [
+            note.branch.name,
+            'CREDIT NOTE',
+            note.credit_note_number,
+            f'Against invoice: {note.invoice.invoice_number}',
+            f'Customer: {note.invoice.customer_name}',
+            f'Reason: {note.reason}',
+            f'Credit before tax: {note.amount}',
+            f'CGST: {note.cgst_amount}',
+            f'SGST: {note.sgst_amount}',
+            f'IGST: {note.igst_amount}',
+            f'Total credit: {note.total_amount}',
+        ]
+        y = 800
+        for line in lines:
+            pdf.drawString(60, y, str(line))
+            y -= 28
+        pdf.save()
+        buffer.seek(0)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _generate_text(note):
+        return ('\n'.join([
+            note.branch.name,
+            'CREDIT NOTE',
+            note.credit_note_number,
+            f'Against invoice: {note.invoice.invoice_number}',
+            f'Customer: {note.invoice.customer_name}',
+            f'Reason: {note.reason}',
+            f'Total credit: {note.total_amount}',
+        ])).encode('utf-8')

@@ -2,8 +2,10 @@
 Audit services for logging operations.
 """
 
+import json
 import logging
 from django.utils import timezone
+from django.db import transaction
 from audit.models import AuditLog, LoginLog, DataExportLog
 
 logger = logging.getLogger(__name__)
@@ -16,8 +18,8 @@ class AuditLogService:
     """
 
     @staticmethod
-    def log(user, action, model_name, object_id, details=None, 
-            old_values=None, new_values=None, request=None):
+    def log(user, action, model_name, object_id, details=None,
+            old_values=None, new_values=None, request=None, strict=False):
         """
         Create an audit log entry.
         
@@ -37,27 +39,31 @@ class AuditLogService:
                 action=action.upper(),
                 model_name=model_name,
                 object_id=str(object_id),
-                details=details or {},
-                old_values=old_values or {},
-                new_values=new_values or {},
+                details=AuditLogService._json_safe(details or {}),
+                old_values=AuditLogService._json_safe(old_values or {}),
+                new_values=AuditLogService._json_safe(new_values or {}),
             )
             
             if request:
                 log.ip_address = AuditLogService._get_client_ip(request)
-                log.user_agent = request.META.get('HTTP_USER_AGENT', '')[:500]
-                log.request_path = request.path[:500]
-                log.request_method = request.method
+                request_meta = getattr(request, 'META', {})
+                log.user_agent = request_meta.get('HTTP_USER_AGENT', '')[:500]
+                log.request_path = getattr(request, 'path', '')[:500]
+                log.request_method = getattr(request, 'method', '')
             
-            log.save()
+            with transaction.atomic():
+                log.save()
             logger.info(f"Audit log: {action} on {model_name}:{object_id} by {user}")
             return log
             
         except Exception as e:
             logger.error(f"Failed to create audit log: {str(e)}")
+            if strict:
+                raise
             return None
 
     @staticmethod
-    def log_create(user, obj, request=None, details=None):
+    def log_create(user, obj, request=None, details=None, strict=False):
         """Log object creation."""
         return AuditLogService.log(
             user=user,
@@ -66,7 +72,8 @@ class AuditLogService:
             object_id=str(obj.pk),
             new_values=AuditLogService._get_model_dict(obj),
             details=details,
-            request=request
+            request=request,
+            strict=strict,
         )
 
     @staticmethod
@@ -152,27 +159,37 @@ class AuditLogService:
     @staticmethod
     def _get_client_ip(request):
         """Extract client IP from request."""
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
+        request_meta = getattr(request, 'META', {})
+        x_forwarded_for = request_meta.get('HTTP_X_FORWARDED_FOR')
         if x_forwarded_for:
             return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR')
+        return request_meta.get('REMOTE_ADDR')
+
+    @staticmethod
+    def _json_safe(value):
+        """Recursively convert model data into JSON-compatible primitives."""
+        if isinstance(value, dict):
+            return {str(key): AuditLogService._json_safe(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple, set)):
+            return [AuditLogService._json_safe(item) for item in value]
+        if hasattr(value, 'pk'):
+            return str(value.pk)
+        if hasattr(value, 'isoformat'):
+            return value.isoformat()
+        try:
+            json.dumps(value)
+            return value
+        except (TypeError, ValueError):
+            return str(value)
 
     @staticmethod
     def _get_model_dict(obj):
-        """Convert model instance to dictionary for logging."""
+        """Convert a model instance into an audit-safe dictionary."""
         try:
             from django.forms.models import model_to_dict
-            data = model_to_dict(obj)
-            # Convert non-serializable values
-            for key, value in data.items():
-                if hasattr(value, 'pk'):
-                    data[key] = str(value.pk)
-                elif hasattr(value, 'isoformat'):
-                    data[key] = value.isoformat()
-            return data
+            return AuditLogService._json_safe(model_to_dict(obj))
         except Exception:
             return {'pk': str(obj.pk)}
-
 
 class AuditQueryService:
     """

@@ -5,10 +5,13 @@ Notification ViewSets.
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError, PermissionDenied, NotFound
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter
 from django.utils import timezone
+from django.db import transaction
 
 from notifications.models import (
     NotificationLog, NotificationTemplate, InternalAlert,
@@ -20,6 +23,7 @@ from notifications.serializers import (
     NotificationTypeSerializer, NotificationChannelSerializer
 )
 from core.permissions import IsBranchMember, IsOwnerOrManager, BranchScopedMixin
+from core.serializers import KeyValueSerializer
 
 
 class NotificationTemplateViewSet(BranchScopedMixin, viewsets.ModelViewSet):
@@ -29,102 +33,49 @@ class NotificationTemplateViewSet(BranchScopedMixin, viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ['notification_type', 'channel', 'is_active']
     branch_field = 'branch'
+    pagination_class = None
+    queryset = NotificationTemplate.objects.all()
 
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return NotificationTemplate.objects.none()
-        
-        return NotificationTemplate.objects.filter(
-            branch__in=user.get_accessible_branches()
-        )
+        return super().get_queryset()
 
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], url_path='create-defaults')
     def create_defaults(self, request):
         """Create default templates for a branch."""
         branch_id = request.data.get('branch_id')
         
         if not branch_id:
-            return Response(
-                {'error': 'branch_id is required'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
+            raise ValidationError('branch_id is required')
+
         from core.models import Branch
         try:
             branch = Branch.objects.get(pk=branch_id)
         except Branch.DoesNotExist:
-            return Response(
-                {'error': 'Branch not found'},
-                status=status.HTTP_404_NOT_FOUND
-            )
-        
+            raise NotFound('Branch not found')
+
         if not request.user.has_branch_access(branch):
-            return Response(
-                {'error': 'Access denied'},
-                status=status.HTTP_403_FORBIDDEN
-            )
+            raise PermissionDenied('Access denied')
         
-        # Create default templates
-        default_templates = [
-            {
-                'notification_type': NotificationType.JOB_CREATED,
-                'channel': NotificationChannel.SMS,
-                'template_text': (
-                    "Dear {customer_name}, your device has been received at {branch_name}. "
-                    "Job Number: {job_number}. We will update you shortly."
-                )
-            },
-            {
-                'notification_type': NotificationType.JOB_READY,
-                'channel': NotificationChannel.SMS,
-                'template_text': (
-                    "Dear {customer_name}, your device is ready for pickup! "
-                    "Job: {job_number}. Please visit {branch_name}."
-                )
-            },
-            {
-                'notification_type': NotificationType.DELIVERY_OTP,
-                'channel': NotificationChannel.SMS,
-                'template_text': (
-                    "Your delivery OTP for Job {job_number} is {otp}. "
-                    "Please share with our staff during pickup."
-                )
-            },
-        ]
-        
-        created_count = 0
-        for template_data in default_templates:
-            _, created = NotificationTemplate.objects.get_or_create(
-                branch=branch,
-                notification_type=template_data['notification_type'],
-                channel=template_data['channel'],
-                defaults={'template_text': template_data['template_text']}
-            )
-            if created:
-                created_count += 1
+        from notifications.defaults import ensure_default_notification_templates
+        created_count = ensure_default_notification_templates(branch)
         
         return Response({
             'message': f'Created {created_count} default templates.'
         })
 
 
-class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
+class NotificationLogViewSet(BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only ViewSet for notification logs."""
     serializer_class = NotificationLogSerializer
     permission_classes = [IsAuthenticated, IsBranchMember]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['notification_type', 'channel', 'status']
     ordering = ['-created_at']
+    branch_field = 'branch'
+    queryset = NotificationLog.objects.all()
 
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return NotificationLog.objects.none()
-        
-        return NotificationLog.objects.filter(
-            branch__in=user.get_accessible_branches()
-        ).select_related('job', 'invoice')
+        return super().get_queryset().select_related('job', 'invoice')
 
     @action(detail=True, methods=['post'])
     def retry(self, request, pk=None):
@@ -132,28 +83,21 @@ class NotificationLogViewSet(viewsets.ReadOnlyModelViewSet):
         log = self.get_object()
         
         if log.status != 'FAILED':
-            return Response(
-                {'error': 'Only failed notifications can be retried.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
+            raise ValidationError('Only failed notifications can be retried.')
+
         if log.retry_count >= 3:
-            return Response(
-                {'error': 'Maximum retry attempts reached.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Retry sending
-        from notifications.services import NotificationService
+            raise ValidationError('Maximum retry attempts reached.')
         
         log.status = 'PENDING'
         log.last_retry_at = timezone.now()
-        log.save()
-        
-        if log.channel == NotificationChannel.SMS:
-            NotificationService._send_sms(log.recipient_mobile, log.message, log)
-        elif log.channel == NotificationChannel.WHATSAPP:
-            NotificationService._send_whatsapp(log.recipient_mobile, log.message, log)
+        log.dispatched_at = None
+        log.error_message = ''
+        log.save(update_fields=[
+            'status', 'last_retry_at', 'dispatched_at', 'error_message', 'updated_at'
+        ])
+
+        from notifications.tasks import enqueue_notification
+        transaction.on_commit(lambda: enqueue_notification(log.pk), robust=True)
         
         return Response({'message': 'Notification retry initiated.'})
 
@@ -165,6 +109,11 @@ class InternalAlertViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['alert_type', 'priority', 'is_read', 'is_dismissed']
     ordering = ['-created_at']
+
+    def get_permissions(self):
+        if self.action in ['list', 'retrieve', 'unread_count', 'mark_read', 'mark_all_read', 'dismiss']:
+            return [IsAuthenticated()]
+        return [IsAuthenticated(), IsOwnerOrManager()]
 
     def get_queryset(self):
         user = self.request.user
@@ -190,7 +139,7 @@ class InternalAlertViewSet(viewsets.ModelViewSet):
         alert.save(update_fields=['is_dismissed', 'updated_at'])
         return Response({'message': 'Alert dismissed.'})
 
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], url_path='mark-all-read')
     def mark_all_read(self, request):
         """Mark all unread alerts as read."""
         alerts = self.get_queryset().filter(is_read=False)
@@ -201,37 +150,46 @@ class InternalAlertViewSet(viewsets.ModelViewSet):
         
         return Response({'message': f'{count} alerts marked as read.'})
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='unread-count')
     def unread_count(self, request):
         """Get count of unread alerts."""
         count = self.get_queryset().filter(is_read=False, is_dismissed=False).count()
         return Response({'count': count})
 
 
-class SendNotificationView(viewsets.ViewSet):
-    """ViewSet for sending custom notifications."""
+class SendNotificationView(APIView):
+    """APIView for sending custom notifications."""
     permission_classes = [IsAuthenticated, IsOwnerOrManager]
+    serializer_class = SendNotificationSerializer
 
-    @action(detail=False, methods=['post'])
-    def send(self, request):
+    def post(self, request):
         """Send a custom notification."""
         serializer = SendNotificationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         
         data = serializer.validated_data
         
-        # Get job if provided
+        accessible_branches = request.user.get_accessible_branches()
+        branch = accessible_branches.first()
+        if branch is None:
+            raise PermissionDenied('You do not have access to an active branch.')
+
+        # A linked job must belong to a branch the sender can access.
         job = None
         if 'job_id' in data:
             from jobs.models import JobCard
             try:
-                job = JobCard.objects.get(pk=data['job_id'])
+                job = JobCard.objects.get(
+                    pk=data['job_id'],
+                    branch__in=accessible_branches,
+                )
             except JobCard.DoesNotExist:
-                pass
-        
+                raise ValidationError({'job_id': 'Job not found or inaccessible.'})
+            branch = job.branch
+
         # Create log entry
         log = NotificationLog.objects.create(
-            branch=request.user.get_accessible_branches().first(),
+            branch=branch,
             notification_type=NotificationType.CUSTOM,
             channel=data['channel'],
             recipient_mobile=data.get('recipient_mobile', ''),
@@ -244,23 +202,19 @@ class SendNotificationView(viewsets.ViewSet):
             status='PENDING'
         )
         
-        # Send notification
-        from notifications.services import NotificationService
-        
-        if data['channel'] == NotificationChannel.SMS:
-            NotificationService._send_sms(data['recipient_mobile'], data['message'], log)
-        elif data['channel'] == NotificationChannel.WHATSAPP:
-            NotificationService._send_whatsapp(data['recipient_mobile'], data['message'], log)
+        from notifications.tasks import enqueue_notification
+        transaction.on_commit(lambda: enqueue_notification(log.pk), robust=True)
         
         return Response({
-            'message': 'Notification sent.',
+            'message': 'Notification queued successfully.',
             'log_id': str(log.id)
-        })
+        }, status=status.HTTP_202_ACCEPTED)
 
 
 class NotificationEnumsView(viewsets.ViewSet):
     """ViewSet for notification enums."""
     permission_classes = [IsAuthenticated]
+    serializer_class = KeyValueSerializer
 
     @action(detail=False, methods=['get'])
     def types(self, request):

@@ -1,12 +1,8 @@
 import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import { headers } from "next/headers";
+import type { AuthUser } from "@/types";
 import "./globals.css";
 import { Providers } from "./providers";
-
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-});
 
 export const metadata: Metadata = {
   title: "ServiceHub - Multi-Branch Service Center Management",
@@ -22,19 +18,30 @@ export const metadata: Metadata = {
   ],
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const requestHeaders = await headers();
+  const encodedUser = requestHeaders.get("x-scm-auth-user");
+  let initialUser: AuthUser | null = null;
+  if (encodedUser) {
+    try {
+      initialUser = JSON.parse(decodeURIComponent(encodedUser)) as AuthUser;
+    } catch {
+      initialUser = null;
+    }
+  }
+
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <link rel="icon" href="/favicon.ico" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
       </head>
-      <body className={`${inter.variable} font-sans antialiased`}>
-        <Providers>{children}</Providers>
+      <body className="font-sans antialiased">
+        <Providers initialUser={initialUser}>{children}</Providers>
       </body>
     </html>
   );

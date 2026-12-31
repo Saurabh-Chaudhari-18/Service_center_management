@@ -1,155 +1,99 @@
+# ServiceHub — Service Center Management SaaS
 
-# 🛠️ Service Center Management Software
+[![CI](https://github.com/Saurabh-Chaudhari-18/Service_center_management/actions/workflows/ci.yml/badge.svg?branch=Production)](https://github.com/Saurabh-Chaudhari-18/Service_center_management/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB)
+![Django 6](https://img.shields.io/badge/Django-6.0-092E20)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1)
+![Next.js 16](https://img.shields.io/badge/Next.js-16-000000)
 
-Welcome to the ultimate, all-in-one **Service Center Management** application designed specifically for electronics, IT, and mobile repair businesses. This platform replaces scattered tools, Excel sheets, and manual processes with a centralized, professional system.
+**Multi-tenant SaaS for computer and laptop service centers: job intake, diagnostics, GST invoicing, inventory and delivery, across branches.**
 
----
+**Live demo:** <https://service-center-management.vercel.app>
 
-## 📸 System Overview
+A repair shop's day runs through one record, the job card: a device comes in, is diagnosed, parts are used, a GST invoice is raised and the device goes home. ServiceHub models that lifecycle end to end for businesses with several branches, with tax compliance and data isolation built in rather than bolted on.
 
-Our application provides a modern, fast, and secure interface for business owners, managers, receptionists, technicians, and accountants.
+## Highlights for reviewers
 
-### 1. Executive Dashboard
+| Decision | Why | Where |
+|---|---|---|
+| **Tenant isolation in the database** | Organization → Branch → User. Every connection sets the tenant with `set_config`, and PostgreSQL row-level security policies filter tenant tables, so a missed filter in a view can't leak another business's data. | [`0001_tenant_row_level_security.py`](Backend/tenancy/migrations/0001_tenant_row_level_security.py), [`db_context.py`](Backend/tenancy/db_context.py) |
+| **No inventory races** | Stock changes and transfers take pessimistic row locks (`select_for_update`): when two counters sell the last part at once, one waits instead of both succeeding. | [`inventory/models.py`](Backend/inventory/models.py) |
+| **Gap-free invoice numbers** | A per-branch, per-type sequence row is locked while the next number is issued, with branch prefixes and financial-year resets, as GST invoicing expects. | [`core/models.py`](Backend/core/models.py) (`BranchSequence`) |
+| **GST handled by the model** | Interstate supplies get IGST; intrastate supplies get CGST + SGST — chosen from the transaction, not typed by staff. GSTR-1 data and JSON export and a GSTR-3B summary are generated from the same records. | [`billing/models.py`](Backend/billing/models.py), [`gst/views.py`](Backend/gst/views.py) |
+| **A job can only move forward legally** | Eleven job statuses with an explicit table of allowed transitions, enforced in the application layer; overriding it needs a dedicated permission. | [`job_card.py`](Backend/jobs/model_modules/job_card.py), [`jobs/application.py`](Backend/jobs/application.py) |
+| **Roles from the database** | Six roles (owner, manager, receptionist, technician, accountant, super admin) mapped to permissions stored in the database and cached, rather than hard-coded checks. | [`identity/permissions.py`](Backend/identity/permissions.py) |
+| **Secure sessions** | SimpleJWT with 30-minute access tokens, rotating 7-day refresh tokens and a blacklist; accepts a Bearer token or an HTTP-only cookie. | [`identity/authentication.py`](Backend/identity/authentication.py) |
+| **Sensitive device data encrypted** | Customers' device and BIOS passwords are stored Fernet-encrypted. | [`core/utils.py`](Backend/core/utils.py) |
 
-_Get an at-a-glance view of your entire business operations._
-![Dashboard Preview]
-<img width="1919" height="866" alt="image" src="https://github.com/user-attachments/assets/cd55bb09-aa2a-44d7-ba83-f6479ca782f6" />
+## Architecture
 
+```mermaid
+flowchart LR
+    browser["Browser"] --> fe["Next.js 16 frontend<br/>React 19 · TanStack Query · Tailwind 4"]
+    fe --> api["Django 6 + DRF API<br/>JWT · RBAC · drf-spectacular"]
+    api --> db[("PostgreSQL 16<br/>row-level security")]
+    api --> redis[("Redis 7")]
+    redis --> worker["Celery worker + beat<br/>reports, notifications"]
+    worker --> db
+```
 
-### 2. Smart Inventory Management
+The backend is split into Django apps by domain: `core`, `tenancy`, `customers`, `jobs`, `inventory`, `billing`, `gst`, `reports`, `expenses`, `suppliers`, `enquiries`, `marketing`, `notifications` and `audit`. The frontend has 46 pages under `frontend/src/app`.
 
-_Airtight control over your spare parts and accessories._
-![Inventory Preview]
-<img width="1918" height="865" alt="image" src="https://github.com/user-attachments/assets/93702ae1-7bce-420a-ad1a-903a9443aabd" />
+## Features
 
+- **Jobs:** intake with device details and photos, diagnostics, technician assignment, status history and pickup requests.
+- **Billing:** GST invoices with automatic CGST/SGST/IGST split, PDF invoices, Excel exports, payments.
+- **GST:** GSTR-1 data and JSON export, GSTR-3B summary.
+- **Inventory:** stock per branch, transfers between branches, a configurable low-stock threshold, suppliers.
+- **Business:** customers, enquiries, expenses, marketing, reports and an audit trail.
+- **Notifications:** SMS and WhatsApp providers configurable per deployment.
 
-### 3. Professional GST Invoicing
+## Quick start
 
-_Generate beautiful, compliant bills in seconds._
-![Billing Preview]<img width="610" height="616" alt="image" src="https://github.com/user-attachments/assets/3510b2d0-dd7f-4b31-b85b-e7efbcea5f7f" />
+**With Docker** (PostgreSQL, Redis, backend, Celery worker and beat, frontend and nginx):
 
+```bash
+cp Backend/.env.example Backend/.env    # then set SECRET_KEY and ENCRYPTION_KEY
+docker compose up --build -d
+```
 
----
+Open <http://localhost>.
 
-## ✨ Core Functionalities
+**Without Docker:**
 
-### 📋 Full Job Card Lifecycle
-<img width="822" height="55" alt="image" src="https://github.com/user-attachments/assets/bf7be1e0-331a-43c2-932f-30e0668aa21d" />
+```bash
+# backend (Python 3.12)
+cd Backend
+python -m venv venv && source venv/bin/activate    # Windows: .\venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                # set SECRET_KEY, ENCRYPTION_KEY, DATABASE_URL
+python manage.py migrate
+python manage.py runserver 8001
 
+# frontend (Node 20+), in a second terminal
+cd frontend
+npm install
+npm run dev                                         # http://localhost:3000
+```
 
-Track repairs from the moment a customer walks in to the moment they leave.
+On Windows, `start_dev.bat` runs both. Production deployment (Docker on a server, or AWS EC2 with nginx and systemd): [DEPLOYMENT.md](DEPLOYMENT.md).
 
-- **Digital Intake:** Attach photos, select device conditions, and log customer complaints.
-- **Workflow Tracking:** Real-time statuses (`Received` -> `Diagnosis` -> `Estimate Shared` -> `Repair in Progress` -> `Ready for Delivery`).
-- **Secure Handovers:** Delivery is authenticated via an OTP sent to the customer, ensuring devices are given to the right person.
-- **Password Vault:** Securely log device passwords for technician access while maintaining a digital audit trail.
+## Tests
 
-### 📦 Zero-Leakage Inventory Control
+| Suite | Command | Covers |
+|---|---|---|
+| Backend | `cd Backend && pytest` | About 275 tests, including tenant row-level-security boundaries, concurrency guards and RBAC |
+| Frontend | `cd frontend && npm run test:run` | Vitest unit and component tests (41 files) |
 
-Never wonder where a spare part went again.
+CI runs Django's deploy checks, migrations, the backend tests and a missing-migrations check; TypeScript, lint, tests and a production build for the frontend; and a Docker Compose smoke test.
 
-- **Multi-Branch Visibility:** Track stock centrally or filter by specific store locations.
-- **Auto-Deduction:** Stock is automatically deducted when a part is added to a job card or billed directly over the counter.
-- **Low Stock Alerts:** Get visual warnings when essential items (like RAM or SSDs) drop below a predefined threshold.
-- **Stock Audit History:** Every manual adjustment or job-usage deducts stock with a logged reason and the user who did it.
+## Documentation
 
-### 💸 GST-Ready Billing & Payments
+[Architecture](docs/architecture.md) · [Data models](docs/data-models.md) · [Flows](docs/flows.md) · [API reference](docs/api-reference.md) · [GST compliance](docs/gst-compliance.md) · [Roles and permissions](docs/rbac.md) · [Developer guide](docs/developer-guide.md) · [Deployment](DEPLOYMENT.md)
 
-Turn completed jobs into professional invoices with a single click.
+Frontend work follows the [UX Constitution](docs/ux/UX_CONSTITUTION.md): the non-negotiable patterns for layouts, CRUD screens, data fetching and components.
 
-- **Automated Tax Calculation:** Automatically splits taxes into CGST, SGST, or IGST based on the customer's state/location.
-- **Direct Part Sales:** Bill inventory parts directly to walk-in customers without needing a Job Card.
-- **Flexible Payments:** Accept partial payments, advance amounts, and record multiple payment methods (UPI, Cash, Card, NEFT).
-- **Branded PDFs:** Generate and download professional PDF invoices complete with the organization's logo and bank details.
+## Author
 
-### 🏢 Multi-Branch & Universal Management
-<img width="1654" height="660" alt="image" src="https://github.com/user-attachments/assets/06cedba4-070e-4ce9-ad9c-13945a531ea2" />
-
-Perfect for businesses expanding to multiple locations.
-
-- **Universal Invoices:** Owners can create cross-branch "universal" invoices when needed.
-- **Organization Branding:** Customize the app's logo, colors, and global terms & conditions.
-- **Role-Based Access Control:** Built-in roles (Owner, Manager, Technician, Accountant, Receptionist) restrict who can see and do what in the system.
-
-### 📱 Automated Customer Communication
-
-Stop answering the phone just to give status updates.
-
-- **Automated SMS/WhatsApp:** Customers receive instant updates when their device is received, an estimate is ready, or the device is ready for pickup.
-
----
-
-## 💻 Tech Stack
-
-- **Frontend:** Next.js (App Router), React, Tailwind CSS, TypeScript, React Query, React Hook Form
-- **Backend:** Django, Django REST Framework, PostgreSQL
-- **Security:** JWT Authentication, Role-Based Access Control (RBAC)
-
----
-
-## 🚀 How to Run the Project (Local Setup)
-
-### Backend Setup
-
-1. **Navigate to the Backend directory:**
-
-   ```bash
-   cd Backend
-   ```
-
-2. **Create and activate a virtual environment:**
-   - Windows:
-     ```powershell
-     python -m venv venv
-     .\venv\Scripts\activate
-     ```
-   - macOS/Linux:
-     ```bash
-     python3 -m venv venv
-     source venv/bin/activate
-     ```
-
-3. **Install dependencies:**
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. **Run migrations:**
-
-   ```bash
-   python manage.py migrate
-   ```
-
-5. **Start the server:**
-   ```bash
-   python manage.py runserver 8001
-   ```
-
-### Frontend Setup
-
-1. **Navigate to the frontend directory:**
-
-   ```bash
-   cd frontend
-   ```
-
-2. **Install dependencies:**
-
-   ```bash
-   npm install
-   ```
-
-3. **Start the development server:**
-   ```bash
-   npm run dev
-   ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
----
-
-## 🌍 Deployment
-
-- **Deploy locally for testing** (Docker Compose): `cp deploy/env.docker.example .env`, edit `.env` (set `SECRET_KEY`, `ENCRYPTION_KEY`), then `docker compose up --build -d`. See [DEPLOYMENT.md](DEPLOYMENT.md#deploy-locally-for-testing-docker-compose).
-- **Deploy on AWS EC2** (bare metal): See [DEPLOYMENT.md](DEPLOYMENT.md) for step-by-step instructions, scripts, and troubleshooting.
+Built by **Saurabh Chaudhari**, Java backend / full-stack engineer in Pune, India.
+[Portfolio](https://saurabhbuilds.co.in) · [LinkedIn](https://www.linkedin.com/in/saurabh-chaudhari18) · [GitHub](https://github.com/Saurabh-Chaudhari-18)

@@ -5,10 +5,12 @@ Inventory ViewSets with branch-scoped access and stock management.
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError, APIException
 from rest_framework.permissions import IsAuthenticated
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import SearchFilter, OrderingFilter
 from django.db import models
+from django.db.models.functions import Coalesce
 
 from inventory.models import (
     InventoryItem, InventoryCategory, InventoryAdjustment,
@@ -26,23 +28,26 @@ from core.permissions import (
     IsOwnerOrManager
 )
 from core.models import Role
-from core.exceptions import InsufficientInventory
+from tenancy.db_context import allow_tenant_branches
+from core.exceptions import InsufficientInventory, ProtectedResourceError
+from core.pagination import OptionalPageSizePagination
 
 
 class InventoryCategoryViewSet(BranchScopedMixin, viewsets.ModelViewSet):
+    include_universal = True
     """ViewSet for inventory categories."""
     serializer_class = InventoryCategorySerializer
     permission_classes = [IsAuthenticated, IsBranchMember, CanManageInventory]
     branch_field = 'branch'
+    queryset = InventoryCategory.objects.all()
 
     def get_queryset(self):
+        queryset = super().get_queryset()
         user = self.request.user
         if not user.is_authenticated:
-            return InventoryCategory.objects.none()
+            return queryset
         
-        return InventoryCategory.objects.filter(
-            branch__in=user.get_accessible_branches()
-        )
+        return queryset
 
 
 class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
@@ -58,27 +63,26 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
     serializer_class = InventoryItemSerializer
     permission_classes = [IsAuthenticated, IsBranchMember, CanManageInventory]
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
-    filterset_fields = ['category', 'is_active', 'is_low_stock']
+    filterset_fields = ['category', 'is_active']
     search_fields = ['name', 'sku', 'description', 'vendor_name']
     ordering_fields = ['name', 'quantity', 'selling_price', 'created_at']
     ordering = ['name']
     branch_field = 'branch'
+    queryset = InventoryItem.objects.all()
 
     def get_queryset(self):
+        queryset = super().get_queryset()
         user = self.request.user
         if not user.is_authenticated:
-            return InventoryItem.objects.none()
+            return queryset
         
-        queryset = InventoryItem.objects.select_related(
-            'branch', 'category'
-        ).filter(
-            branch__in=user.get_accessible_branches()
-        )
-        
-        # Filter by branch if specified
-        branch_id = self.request.query_params.get('branch')
-        if branch_id:
-            queryset = queryset.filter(branch_id=branch_id)
+        queryset = queryset.select_related('branch', 'category')
+            
+            
+        # Filter by low stock if specified
+        low_stock = self.request.query_params.get('low_stock')
+        if low_stock and low_stock.lower() in ['true', '1', 'yes']:
+            queryset = queryset.filter(quantity__lte=models.F('low_stock_threshold'))
         
         return queryset
 
@@ -87,7 +91,17 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
             return InventoryItemListSerializer
         return InventoryItemSerializer
 
-    @action(detail=True, methods=['post'])
+    def perform_destroy(self, instance):
+        from django.db.models.deletion import ProtectedError
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise ProtectedResourceError(
+                "Cannot delete item: it is referenced by job part usage records. "
+                "Deactivate it instead."
+            )
+
+    @action(detail=True, methods=['post'], url_path='add-stock')
     def add_stock(self, request, pk=None):
         """Add stock to an item."""
         item = self.get_object()
@@ -106,7 +120,7 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
             'new_quantity': item.quantity
         })
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], url_path='deduct-stock')
     def deduct_stock(self, request, pk=None):
         """Deduct stock from an item."""
         item = self.get_object()
@@ -135,9 +149,9 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
                 'new_quantity': item.quantity
             })
         except InsufficientInventory as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            raise ValidationError(str(e)) from e
 
-    @action(detail=True, methods=['post'], permission_classes=[IsOwnerOrManager])
+    @action(detail=True, methods=['post'], permission_classes=[IsOwnerOrManager], url_path='adjust-stock')
     def adjust_stock(self, request, pk=None):
         """
         Manually adjust stock quantity.
@@ -192,7 +206,7 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         serializer = InventoryAdjustmentSerializer(adjustments, many=True)
         return Response(serializer.data)
 
-    @action(detail=True, methods=['get'])
+    @action(detail=True, methods=['get'], url_path='usage-history')
     def usage_history(self, request, pk=None):
         """Get job usage history for an item."""
         item = self.get_object()
@@ -206,7 +220,7 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         serializer = JobPartUsageSerializer(usages, many=True)
         return Response(serializer.data)
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='low-stock')
     def low_stock(self, request):
         """Get all items below low stock threshold."""
         queryset = self.get_queryset().filter(
@@ -222,7 +236,7 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         serializer = LowStockAlertSerializer(queryset, many=True)
         return Response(serializer.data)
 
-    @action(detail=False, methods=['get'])
+    @action(detail=False, methods=['get'], url_path='out-of-stock')
     def out_of_stock(self, request):
         """Get all items with zero stock."""
         queryset = self.get_queryset().filter(quantity=0, is_active=True)
@@ -252,41 +266,68 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         
         return Response(stats)
 
+    @action(detail=False, methods=['get'], url_path='category-stats')
+    def category_stats(self, request):
+        """Get item counts grouped by category for the current branch."""
+        branch_id = request.query_params.get('branch')
+        if not branch_id:
+            return Response([])
 
-class InventoryAdjustmentViewSet(viewsets.ReadOnlyModelViewSet):
+        categories = InventoryCategory.objects.filter(
+            branch_id=branch_id
+        ).annotate(
+            item_count=models.Count(
+                'items',
+                filter=models.Q(items__is_active=True)
+            ),
+            total_quantity=Coalesce(
+                models.Sum(
+                    'items__quantity',
+                    filter=models.Q(items__is_active=True)
+                ),
+                0,
+            ),
+        ).order_by('name')
+
+        data = [
+            {
+                'id': str(cat.id),
+                'name': cat.name,
+                'description': cat.description,
+                'item_count': cat.item_count,
+                'total_quantity': cat.total_quantity,
+            }
+            for cat in categories
+        ]
+        return Response(data)
+
+
+class InventoryAdjustmentViewSet(BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only ViewSet for inventory adjustments."""
     serializer_class = InventoryAdjustmentSerializer
-    permission_classes = [IsAuthenticated, CanManageInventory]
+    permission_classes = [IsAuthenticated, IsBranchMember, CanManageInventory]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['item', 'adjustment_type', 'is_manual_adjustment']
     ordering = ['-created_at']
+    branch_field = 'item__branch'
+    queryset = InventoryAdjustment.objects.all()
 
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return InventoryAdjustment.objects.none()
-        
-        return InventoryAdjustment.objects.filter(
-            item__branch__in=user.get_accessible_branches()
-        ).select_related('item', 'adjusted_by')
+        return super().get_queryset().select_related('item', 'adjusted_by')
 
 
-class JobPartUsageViewSet(viewsets.ReadOnlyModelViewSet):
+class JobPartUsageViewSet(BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
     """Read-only ViewSet for job part usage records."""
     serializer_class = JobPartUsageSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsBranchMember]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['job', 'inventory_item']
     ordering = ['-created_at']
+    branch_field = 'job__branch'
+    queryset = JobPartUsage.objects.all()
 
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return JobPartUsage.objects.none()
-        
-        return JobPartUsage.objects.filter(
-            job__branch__in=user.get_accessible_branches()
-        ).select_related('job', 'inventory_item')
+        return super().get_queryset().select_related('job', 'inventory_item')
 
 
 class StockTransferViewSet(viewsets.ModelViewSet):
@@ -297,19 +338,70 @@ class StockTransferViewSet(viewsets.ModelViewSet):
     filterset_fields = ['status', 'from_branch', 'to_branch']
     ordering = ['-created_at']
 
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        # A transfer touches stock in both branches, but staff may belong to only
+        # one. Let the database show the other side of transfers they can access.
+        partners = self.get_queryset().order_by().values_list('from_branch_id', 'to_branch_id')
+        allow_tenant_branches({pk for pair in partners for pk in pair})
+
+    def perform_destroy(self, instance):
+        raise ValidationError('Stock transfers are permanent inventory records. Cancel a pending transfer instead.')
+
+    def perform_update(self, serializer):
+        if serializer.instance.status != 'PENDING':
+            raise ValidationError('A dispatched transfer cannot be edited.')
+        serializer.save()
+
     def get_queryset(self):
-        user = self.request.user
-        if not user.is_authenticated:
-            return StockTransfer.objects.none()
-        
-        accessible = user.get_accessible_branches()
-        return StockTransfer.objects.filter(
-            models.Q(from_branch__in=accessible) |
-            models.Q(to_branch__in=accessible)
-        ).select_related('from_branch', 'to_branch', 'initiated_by')
+        from core.permissions import get_scoped_branches
+        queryset = StockTransfer.objects.select_related('from_branch', 'to_branch', 'initiated_by')
+        branches = get_scoped_branches(self.request, self)
+        return queryset.filter(
+            models.Q(from_branch__in=branches) |
+            models.Q(to_branch__in=branches)
+        )
 
     def perform_create(self, serializer):
         serializer.save(initiated_by=self.request.user)
+        from audit.services import AuditLogService
+        AuditLogService.log_create(self.request.user, serializer.instance, request=self.request)
+
+    # Not named dispatch(): that would replace the view's own request handler.
+    @action(detail=True, methods=['post'], url_path='dispatch', url_name='dispatch')
+    def send(self, request, pk=None):
+        """Reserve stock at the source branch and send the transfer."""
+        transfer = self.get_object()
+        if transfer.status != 'PENDING':
+            raise ValidationError('Only a pending transfer can be dispatched.')
+
+        from django.db import transaction
+        with transaction.atomic():
+            transfer = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+            if transfer.status != 'PENDING':
+                raise ValidationError('Only a pending transfer can be dispatched.')
+            for item in transfer.items.select_related('inventory_item'):
+                item.inventory_item.deduct_stock(
+                    item.quantity,
+                    f"Transfer to {transfer.to_branch.name}",
+                    request.user,
+                )
+            transfer.status = 'IN_TRANSIT'
+            transfer.save(update_fields=['status', 'updated_at'])
+
+        return Response(self.get_serializer(transfer).data)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        transfer = self.get_object()
+        from django.db import transaction
+        with transaction.atomic():
+            transfer = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+            if transfer.status != 'PENDING':
+                raise ValidationError('Only a pending transfer can be cancelled.')
+            transfer.status = 'CANCELLED'
+            transfer.save(update_fields=['status', 'updated_at'])
+        return Response(self.get_serializer(transfer).data)
 
     @action(detail=True, methods=['post'])
     def complete(self, request, pk=None):
@@ -317,21 +409,23 @@ class StockTransferViewSet(viewsets.ModelViewSet):
         transfer = self.get_object()
         
         if transfer.status != 'IN_TRANSIT':
-            return Response(
-                {'error': 'Transfer must be in transit to complete.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            raise ValidationError('Transfer must be in transit to complete.')
         
         # Process all transfer items
         from django.db import transaction
         
         with transaction.atomic():
+            transfer = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
+            if transfer.status != 'IN_TRANSIT':
+                raise ValidationError('Transfer must be in transit to complete.')
             for item in transfer.items.all():
                 # Create corresponding item in destination branch or add to existing
+                identity = {'sku': item.inventory_item.sku} if item.inventory_item.sku else {'name': item.inventory_item.name}
                 dest_item, created = InventoryItem.objects.get_or_create(
                     branch=transfer.to_branch,
-                    name=item.inventory_item.name,
+                    **identity,
                     defaults={
+                        'name': item.inventory_item.name,
                         'sku': item.inventory_item.sku,
                         'cost_price': item.inventory_item.cost_price,
                         'selling_price': item.inventory_item.selling_price,
@@ -352,3 +446,313 @@ class StockTransferViewSet(viewsets.ModelViewSet):
             transfer.save()
         
         return Response({'message': 'Transfer completed successfully.'})
+
+import pandas as pd
+from rest_framework.parsers import MultiPartParser, FormParser
+from django.db import transaction
+from drf_spectacular.utils import extend_schema
+from inventory.models import Purchase, PurchaseItem
+from inventory.serializers import PurchaseSerializer, ExcelImportSerializer
+
+class PurchaseViewSet(BranchScopedMixin, viewsets.ModelViewSet):
+    """ViewSet for managing Purchases and importing via Excel."""
+    serializer_class = PurchaseSerializer
+    permission_classes = [IsAuthenticated, IsBranchMember, CanManageInventory]
+    filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
+    search_fields = ['vendor_name', 'invoice_number']
+    ordering_fields = ['purchase_date', 'total_amount', 'created_at']
+    filterset_fields = ['status']
+    ordering = ['-purchase_date']
+    branch_field = 'branch'
+    queryset = Purchase.objects.all()
+    pagination_class = OptionalPageSizePagination
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        user = self.request.user
+        if not user.is_authenticated:
+            return queryset
+        queryset = queryset.prefetch_related('items__inventory_item', 'payments')
+        from inventory.models import PurchaseStatus
+        ho = self.request.query_params.get('has_outstanding')
+        if ho == 'true':
+            queryset = queryset.exclude(
+                status__in=[PurchaseStatus.PAID, PurchaseStatus.CANCELLED],
+            )
+        return queryset
+
+    @action(detail=False, methods=['get'], url_path='outstanding-total')
+    def outstanding_total(self, request):
+        """Aggregate balance due across outstanding purchases for the scoped branch(es)."""
+        from decimal import Decimal
+        from django.db.models import Sum, F, DecimalField
+        from django.db.models.expressions import ExpressionWrapper
+        from inventory.models import PurchaseStatus
+        from core.permissions import BranchScopedMixin as BSM
+
+        queryset = BSM.get_queryset(self).prefetch_related(
+            'items__inventory_item', 'payments'
+        )
+        queryset = queryset.exclude(status__in=[PurchaseStatus.PAID, PurchaseStatus.CANCELLED])
+        total = queryset.aggregate(
+            t=Sum(
+                ExpressionWrapper(
+                    F('total_amount') - F('paid_amount'),
+                    output_field=DecimalField(max_digits=14, decimal_places=2),
+                )
+            )
+        )['t'] or Decimal('0')
+        return Response({'total_outstanding': str(total)})
+
+    @action(detail=True, methods=['post'], url_path='record-payment')
+    def record_payment(self, request, pk=None):
+        """Record a payment against a purchase."""
+        purchase = self.get_object()
+        from inventory.serializers import RecordPurchasePaymentSerializer
+        from inventory.models import PurchasePayment
+        from decimal import Decimal
+        
+        serializer = RecordPurchasePaymentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        
+        amount = serializer.validated_data['amount']
+        if purchase.status == 'CANCELLED':
+            raise ValidationError('Cannot pay cancelled purchase')
+            
+        with transaction.atomic():
+            payment = PurchasePayment.objects.create(
+                purchase=purchase,
+                amount=amount,
+                payment_method=serializer.validated_data['payment_method'],
+                reference=serializer.validated_data.get('reference', ''),
+                notes=serializer.validated_data.get('notes', ''),
+                paid_by=request.user
+            )
+            purchase.paid_amount += Decimal(str(amount))
+            purchase.save() # will trigger _update_payment_status
+            
+        # Refetch to get updated status
+        purchase.refresh_from_db()
+        return Response({
+            'message': 'Payment recorded successfully',
+            'paid_amount': str(purchase.paid_amount),
+            'balance_due': str(purchase.balance_due),
+            'status': purchase.status
+        })
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
+        from django.shortcuts import get_object_or_404
+        
+        super().perform_create(serializer)
+        purchase = serializer.instance
+        
+        items_data = self.request.data.get('items', [])
+        if isinstance(items_data, str):
+            import json
+            try:
+                items_data = json.loads(items_data)
+            except:
+                items_data = []
+
+        total_amount = 0
+        
+        for item_data in items_data:
+            inventory_item_id = item_data.get('inventory_item')
+            try:
+                quantity = int(item_data.get('quantity', 0))
+                unit_price = float(item_data.get('unit_price', 0))
+            except (ValueError, TypeError):
+                continue
+                
+            if quantity <= 0 or unit_price < 0 or not inventory_item_id:
+                continue
+                
+            inventory_item = get_object_or_404(InventoryItem, id=inventory_item_id)
+            
+            if inventory_item.branch_id and purchase.branch_id and inventory_item.branch_id != purchase.branch_id:
+                raise ValidationError(f"Item {inventory_item.name} does not belong to the selected branch")
+                
+            total_price = quantity * unit_price
+            
+            PurchaseItem.objects.create(
+                purchase=purchase,
+                inventory_item=inventory_item,
+                quantity=quantity,
+                unit_price=unit_price,
+                total_price=total_price
+            )
+            
+            inventory_item.add_stock(
+                quantity, 
+                reason=f"Manual Purchase Entry from {purchase.vendor_name} (Invoice: {purchase.invoice_number})", 
+                user=self.request.user
+            )
+            
+            total_amount += total_price
+            
+        purchase.total_amount = total_amount
+
+        # Auto-calculate GST totals if taxable_amount was provided at header level
+        if purchase.taxable_amount:
+            try:
+                gst_rate = float(self.request.data.get('gst_rate', 18))
+            except (ValueError, TypeError):
+                gst_rate = 18
+            from decimal import Decimal
+            half = (purchase.taxable_amount * Decimal(str(gst_rate)) / 100 / 2).quantize(Decimal('0.01'))
+            purchase.cgst_amount = half
+            purchase.sgst_amount = half
+            purchase.total_gst = half * 2
+
+        # Record Initial Payment
+        from decimal import Decimal, InvalidOperation
+        paid_amount_raw = self.request.data.get('paid_amount', 0)
+        try:
+            if not paid_amount_raw:
+                paid_amount = Decimal('0')
+            else:
+                paid_amount = Decimal(str(paid_amount_raw))
+        except (ValueError, TypeError, InvalidOperation):
+            paid_amount = Decimal('0')
+
+
+        if paid_amount > 0:
+            payment_method = self.request.data.get('payment_method', 'CASH')
+            from inventory.models import PurchasePayment
+            PurchasePayment.objects.create(
+                purchase=purchase,
+                amount=paid_amount,
+                payment_method=payment_method,
+                paid_by=self.request.user,
+                notes="Initial payment upon purchase"
+            )
+            purchase.paid_amount = paid_amount
+
+        purchase.save()
+
+
+    @extend_schema(request=ExcelImportSerializer)
+    @action(detail=False, methods=['post'], parser_classes=[MultiPartParser, FormParser], url_path='import-excel')
+    def import_excel(self, request):
+        """
+        Import purchases from an Excel file.
+        Expects a file upload and parameters for vendor_name, invoice_number, purchase_date.
+        """
+        file_obj = request.FILES.get('file')
+        if not file_obj:
+            raise ValidationError('No file uploaded.')
+
+        vendor_name = request.data.get('vendor_name')
+        if not vendor_name:
+            raise ValidationError('vendor_name is required.')
+
+        invoice_number = request.data.get('invoice_number', '')
+        purchase_date = request.data.get('purchase_date')
+        if not purchase_date:
+            raise ValidationError('purchase_date is required.')
+
+        try:
+            if file_obj.name.lower().endswith('.csv'):
+                df = pd.read_csv(file_obj)
+            else:
+                df = pd.read_excel(file_obj)
+        except Exception as e:
+            raise ValidationError(f'Failed to parse upload file: {str(e)}') from e
+
+        required_cols = ['Quantity', 'Unit Price']
+        
+        if 'SKU' in df.columns:
+            lookup_col = 'SKU'
+        elif 'Name' in df.columns:
+            lookup_col = 'Name'
+        else:
+            raise ValidationError('Excel must contain either a "SKU" or "Name" column to identify items.')
+
+        for col in required_cols:
+            if col not in df.columns:
+                raise ValidationError(f'Missing required column: {col}')
+
+        branch_id = request.headers.get('X-Branch-ID') or (request.user.get_accessible_branches().first().id if request.user.get_accessible_branches().exists() else None)
+
+        try:
+            with transaction.atomic():
+                purchase = Purchase.objects.create(
+                    branch_id=branch_id,
+                    vendor_name=vendor_name,
+                    invoice_number=invoice_number,
+                    purchase_date=purchase_date,
+                    total_amount=0
+                )
+                
+                total_amount = 0
+                errors = []
+
+                for index, row in df.iterrows():
+                    identifier = str(row[lookup_col]).strip()
+                    if not identifier or pd.isna(row[lookup_col]) or identifier.lower() == 'nan':
+                        continue
+                        
+                    try:
+                        quantity = int(row['Quantity'])
+                        unit_price = float(row['Unit Price'])
+                    except (ValueError, TypeError):
+                        errors.append(f"Row {index+2}: Invalid quantity or price for {identifier}")
+                        continue
+                        
+                    if quantity <= 0 or unit_price < 0:
+                        errors.append(f"Row {index+2}: Quantity and price must be positive for {identifier}")
+                        continue
+
+                    # Find inventory item
+                    item_query = InventoryItem.objects.filter(branch_id=branch_id) if branch_id else InventoryItem.objects.all()
+                    if lookup_col == 'SKU':
+                        item = item_query.filter(sku=identifier).first()
+                    else:
+                        item = item_query.filter(name__iexact=identifier).first()
+
+                    if not item:
+                        try:
+                            item = InventoryItem.objects.create(
+                                branch_id=branch_id,
+                                name=identifier if lookup_col == 'Name' else f"Imported SKU {identifier}",
+                                sku=identifier if lookup_col == 'SKU' else '',
+                                cost_price=unit_price,
+                                selling_price=unit_price,
+                                quantity=0
+                            )
+                        except Exception as e:
+                            errors.append(f"Row {index+2}: Failed to auto-create item {identifier}: {str(e)}")
+                            continue
+
+                    total_price = quantity * unit_price
+
+                    PurchaseItem.objects.create(
+                        purchase=purchase,
+                        inventory_item=item,
+                        quantity=quantity,
+                        unit_price=unit_price,
+                        total_price=total_price
+                    )
+                    
+                    item.add_stock(quantity, reason=f"Purchase from {vendor_name} (Invoice: {invoice_number})", user=request.user)
+                    
+                    total_amount += total_price
+
+                if errors:
+                    raise ValueError("Errors during import:\\n" + "\\n".join(errors))
+                
+                purchase.total_amount = total_amount
+                purchase.save()
+
+        except ValueError as e:
+            raise ValidationError(str(e)) from e
+        except Exception as e:
+            raise APIException(f"An unexpected error occurred: {str(e)}") from e
+
+        return Response({
+            'message': 'Purchase imported successfully',
+            'purchase_id': purchase.id,
+            'total_amount': total_amount
+        }, status=status.HTTP_201_CREATED)

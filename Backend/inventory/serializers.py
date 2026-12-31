@@ -19,7 +19,7 @@ class InventoryCategorySerializer(serializers.ModelSerializer):
         fields = ['id', 'branch', 'name', 'description', 'items_count', 'created_at']
         read_only_fields = ['id', 'created_at']
 
-    def get_items_count(self, obj):
+    def get_items_count(self, obj) -> int:
         return obj.items.filter(is_active=True).count()
 
 
@@ -42,8 +42,13 @@ class InventoryItemSerializer(serializers.ModelSerializer):
             'price_with_gst', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'quantity', 'created_at', 'updated_at']
+        extra_kwargs = {
+            # BranchScopedMixin resolves and injects the authenticated request
+            # branch during creation.
+            'branch': {'required': False},
+        }
 
-    def get_price_with_gst(self, obj):
+    def get_price_with_gst(self, obj) -> Decimal:
         gst_calc = obj.get_price_with_gst(is_interstate=False)
         return {
             'base_price': str(obj.selling_price),
@@ -65,14 +70,17 @@ class InventoryItemSerializer(serializers.ModelSerializer):
 class InventoryItemListSerializer(serializers.ModelSerializer):
     """Lightweight serializer for inventory listings."""
     category_name = serializers.CharField(source='category.name', read_only=True)
-    is_low_stock = serializers.BooleanField(read_only=True)
+    is_low_stock = serializers.SerializerMethodField()
     
     class Meta:
         model = InventoryItem
         fields = [
-            'id', 'name', 'sku', 'category_name', 'selling_price',
-            'quantity', 'is_low_stock', 'unit'
+            'id', 'name', 'sku', 'category', 'category_name', 'cost_price', 'selling_price',
+            'quantity', 'low_stock_threshold', 'is_low_stock', 'unit'
         ]
+
+    def get_is_low_stock(self, obj) -> bool:
+        return obj.is_low_stock
 
 
 class InventoryAdjustmentSerializer(serializers.ModelSerializer):
@@ -150,8 +158,41 @@ class StockTransferSerializer(serializers.ModelSerializer):
     initiated_by_name = serializers.CharField(
         source='initiated_by.get_full_name', read_only=True
     )
-    items = StockTransferItemSerializer(many=True, read_only=True)
+    items = StockTransferItemSerializer(many=True)
     
+    def validate(self, attrs):
+        from_branch = attrs.get('from_branch', getattr(self.instance, 'from_branch', None))
+        to_branch = attrs.get('to_branch', getattr(self.instance, 'to_branch', None))
+        if not from_branch or not to_branch:
+            raise serializers.ValidationError('Both transfer branches are required.')
+        if from_branch == to_branch:
+            raise serializers.ValidationError('Source and destination branches must differ.')
+        request = self.context.get('request')
+        if request and (
+            not request.user.has_branch_access(from_branch)
+            or not request.user.has_branch_access(to_branch)
+        ):
+            raise serializers.ValidationError('Both transfer branches must be accessible.')
+        return attrs
+
+    def create(self, validated_data):
+        from django.db import transaction
+
+        items_data = validated_data.pop('items', [])
+        if not items_data:
+            raise serializers.ValidationError({'items': 'Add at least one item to the transfer.'})
+
+        with transaction.atomic():
+            transfer = StockTransfer.objects.create(**validated_data)
+            for item_data in items_data:
+                inventory_item = item_data['inventory_item']
+                if inventory_item.branch_id != transfer.from_branch_id:
+                    raise serializers.ValidationError({
+                        'items': f'{inventory_item.name} is not stocked at the source branch.'
+                    })
+                StockTransferItem.objects.create(transfer=transfer, **item_data)
+        return transfer
+
     class Meta:
         model = StockTransfer
         fields = [
@@ -178,3 +219,70 @@ class LowStockAlertSerializer(serializers.ModelSerializer):
 
     def get_shortage(self, obj):
         return max(0, obj.low_stock_threshold - obj.quantity)
+
+
+from inventory.models import Purchase, PurchaseItem, PurchasePayment
+
+class PurchasePaymentSerializer(serializers.ModelSerializer):
+    """Serializer for purchase payments."""
+    paid_by_name = serializers.CharField(source='paid_by.get_full_name', read_only=True)
+    
+    class Meta:
+        model = PurchasePayment
+        fields = [
+            'id', 'purchase', 'amount', 'payment_method',
+            'reference', 'notes', 'paid_by', 'paid_by_name',
+            'created_at'
+        ]
+        read_only_fields = ['id', 'created_at', 'paid_by']
+
+class PurchaseItemSerializer(serializers.ModelSerializer):
+    """Serializer for items within a purchase — includes GST breakdown."""
+    item_name = serializers.CharField(source='inventory_item.name', read_only=True)
+    sku = serializers.CharField(source='inventory_item.sku', read_only=True)
+    
+    class Meta:
+        model = PurchaseItem
+        fields = [
+            'id', 'inventory_item', 'item_name', 'sku',
+            'quantity', 'unit_price', 'total_price',
+            # GST breakdown
+            'gst_rate', 'taxable_amount', 'cgst_amount', 'sgst_amount',
+        ]
+        read_only_fields = ['id', 'total_price']
+
+
+class PurchaseSerializer(serializers.ModelSerializer):
+    """Serializer for tracking inventory purchases — includes ITC/GST fields."""
+    items = PurchaseItemSerializer(many=True, read_only=True)
+    payments = PurchasePaymentSerializer(many=True, read_only=True)
+    balance_due = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    
+    class Meta:
+        model = Purchase
+        fields = [
+            'id', 'branch', 'vendor_name', 'invoice_number', 'purchase_date',
+            'total_amount', 'notes', 'items', 'created_at',
+            # GST / ITC fields
+            'vendor_gstin', 'taxable_amount', 'total_gst', 'cgst_amount', 'sgst_amount',
+            # Financials
+            'paid_amount', 'balance_due', 'status', 'payments',
+        ]
+        read_only_fields = ['id', 'created_at', 'total_amount', 'total_gst', 'cgst_amount', 'sgst_amount', 'balance_due', 'status']
+
+class RecordPurchasePaymentSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=10, decimal_places=2)
+    payment_method = serializers.ChoiceField(choices=[
+        ('CASH', 'Cash'), ('UPI', 'UPI'), 
+        ('CARD', 'Credit/Debit Card'), ('BANK_TRANSFER', 'Bank Transfer')
+    ])
+    reference = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class ExcelImportSerializer(serializers.Serializer):
+    """Serializer for Excel upload validation (Swagger)."""
+    file = serializers.FileField(help_text="Excel file containing Inventory Items")
+    vendor_name = serializers.CharField(max_length=255)
+    invoice_number = serializers.CharField(max_length=100, required=False, allow_blank=True)
+    purchase_date = serializers.DateField()

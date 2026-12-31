@@ -22,6 +22,7 @@ class NotificationType(models.TextChoices):
     JOB_DELIVERED = 'JOB_DELIVERED', 'Job Delivered'
     PAYMENT_RECEIVED = 'PAYMENT_RECEIVED', 'Payment Received'
     PAYMENT_REMINDER = 'PAYMENT_REMINDER', 'Payment Reminder'
+    CREDIT_NOTE_ISSUED = 'CREDIT_NOTE_ISSUED', 'Credit Note Issued'
     LOW_STOCK_ALERT = 'LOW_STOCK_ALERT', 'Low Stock Alert'
     CUSTOM = 'CUSTOM', 'Custom Message'
 
@@ -132,12 +133,20 @@ class NotificationLog(TimeStampedModel):
         blank=True,
         related_name='notifications'
     )
+    credit_note = models.ForeignKey(
+        'billing.CreditNote',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='notifications'
+    )
     
     # Status
     status = models.CharField(
         max_length=20,
         choices=[
             ('PENDING', 'Pending'),
+            ('SENDING', 'Sending'),
             ('SENT', 'Sent'),
             ('DELIVERED', 'Delivered'),
             ('FAILED', 'Failed'),
@@ -150,6 +159,8 @@ class NotificationLog(TimeStampedModel):
         help_text="Response from SMS/WhatsApp provider"
     )
     error_message = models.TextField(blank=True)
+    delivery_context = models.JSONField(default=dict, blank=True)
+    dispatched_at = models.DateTimeField(null=True, blank=True)
     
     # Retry
     retry_count = models.PositiveIntegerField(default=0)
@@ -170,6 +181,10 @@ class NotificationLog(TimeStampedModel):
             models.Index(fields=['branch', 'notification_type']),
             models.Index(fields=['status']),
             models.Index(fields=['created_at']),
+            models.Index(
+                fields=['status', 'dispatched_at'],
+                name='notif_outbox_pending_idx',
+            ),
         ]
 
     def __str__(self):
