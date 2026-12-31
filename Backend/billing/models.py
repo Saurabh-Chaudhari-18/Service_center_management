@@ -48,7 +48,6 @@ class Invoice(TimeStampedModel):
     )
     invoice_number = models.CharField(
         max_length=50,
-        unique=True,
         help_text="Auto-generated branch-scoped invoice number"
     )
     
@@ -166,11 +165,13 @@ class Invoice(TimeStampedModel):
     class Meta:
         ordering = ['-invoice_date', '-created_at']
         indexes = [
-            models.Index(fields=['branch', 'invoice_number']),
             models.Index(fields=['branch', 'status']),
             models.Index(fields=['branch', 'invoice_date']),  # monthly report range scans
             models.Index(fields=['job']),
             models.Index(fields=['invoice_date']),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['branch', 'invoice_number'], name='unique_branch_invoice_number'),
         ]
         # GST Rule 58: retain tax records ~8 financial years — never hard-delete
         # invoices (use InvoiceStatus.CANCELLED). See InvoiceViewSet.perform_destroy.
@@ -488,7 +489,7 @@ class CreditNote(TimeStampedModel):
         on_delete=models.PROTECT,
         related_name='credit_notes'
     )
-    credit_note_number = models.CharField(max_length=50, unique=True)
+    credit_note_number = models.CharField(max_length=50)
     idempotency_key = models.CharField(max_length=128, null=True, blank=True)
     
     # Original Invoice
@@ -518,6 +519,7 @@ class CreditNote(TimeStampedModel):
     class Meta:
         ordering = ['-created_at']
         constraints = [
+            models.UniqueConstraint(fields=['branch', 'credit_note_number'], name='unique_branch_credit_note_number'),
             models.UniqueConstraint(
                 fields=['invoice', 'idempotency_key'],
                 condition=models.Q(idempotency_key__isnull=False),

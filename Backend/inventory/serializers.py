@@ -3,6 +3,7 @@ Inventory serializers.
 """
 
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer
 from inventory.models import (
     InventoryItem, InventoryCategory, InventoryAdjustment,
     JobPartUsage, StockTransfer, StockTransferItem
@@ -10,7 +11,7 @@ from inventory.models import (
 from decimal import Decimal
 
 
-class InventoryCategorySerializer(serializers.ModelSerializer):
+class InventoryCategorySerializer(TenantModelSerializer):
     """Serializer for inventory categories."""
     items_count = serializers.SerializerMethodField()
     
@@ -23,7 +24,7 @@ class InventoryCategorySerializer(serializers.ModelSerializer):
         return obj.items.filter(is_active=True).count()
 
 
-class InventoryItemSerializer(serializers.ModelSerializer):
+class InventoryItemSerializer(TenantModelSerializer):
     """Serializer for inventory items."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     category_name = serializers.CharField(source='category.name', read_only=True)
@@ -67,7 +68,7 @@ class InventoryItemSerializer(serializers.ModelSerializer):
         return value
 
 
-class InventoryItemListSerializer(serializers.ModelSerializer):
+class InventoryItemListSerializer(TenantModelSerializer):
     """Lightweight serializer for inventory listings."""
     category_name = serializers.CharField(source='category.name', read_only=True)
     is_low_stock = serializers.SerializerMethodField()
@@ -83,7 +84,7 @@ class InventoryItemListSerializer(serializers.ModelSerializer):
         return obj.is_low_stock
 
 
-class InventoryAdjustmentSerializer(serializers.ModelSerializer):
+class InventoryAdjustmentSerializer(TenantModelSerializer):
     """Serializer for inventory adjustments (read-only)."""
     item_name = serializers.CharField(source='item.name', read_only=True)
     adjusted_by_name = serializers.CharField(
@@ -125,7 +126,7 @@ class StockAdjustSerializer(serializers.Serializer):
     )
 
 
-class JobPartUsageSerializer(serializers.ModelSerializer):
+class JobPartUsageSerializer(TenantModelSerializer):
     """Serializer for job part usage."""
     item_name = serializers.CharField(source='inventory_item.name', read_only=True)
     job_number = serializers.CharField(source='job.job_number', read_only=True)
@@ -141,7 +142,7 @@ class JobPartUsageSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'unit_price', 'total_price', 'created_at']
 
 
-class StockTransferItemSerializer(serializers.ModelSerializer):
+class StockTransferItemSerializer(TenantModelSerializer):
     """Serializer for stock transfer items."""
     item_name = serializers.CharField(source='inventory_item.name', read_only=True)
     
@@ -151,7 +152,7 @@ class StockTransferItemSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
-class StockTransferSerializer(serializers.ModelSerializer):
+class StockTransferSerializer(TenantModelSerializer):
     """Serializer for stock transfers."""
     from_branch_name = serializers.CharField(source='from_branch.name', read_only=True)
     to_branch_name = serializers.CharField(source='to_branch.name', read_only=True)
@@ -205,7 +206,7 @@ class StockTransferSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'status', 'initiated_by', 'completed_by', 'created_at', 'updated_at']
 
 
-class LowStockAlertSerializer(serializers.ModelSerializer):
+class LowStockAlertSerializer(TenantModelSerializer):
     """Serializer for low stock alerts."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     shortage = serializers.SerializerMethodField()
@@ -223,7 +224,7 @@ class LowStockAlertSerializer(serializers.ModelSerializer):
 
 from inventory.models import Purchase, PurchaseItem, PurchasePayment
 
-class PurchasePaymentSerializer(serializers.ModelSerializer):
+class PurchasePaymentSerializer(TenantModelSerializer):
     """Serializer for purchase payments."""
     paid_by_name = serializers.CharField(source='paid_by.get_full_name', read_only=True)
     
@@ -236,7 +237,7 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id', 'created_at', 'paid_by']
 
-class PurchaseItemSerializer(serializers.ModelSerializer):
+class PurchaseItemSerializer(TenantModelSerializer):
     """Serializer for items within a purchase — includes GST breakdown."""
     item_name = serializers.CharField(source='inventory_item.name', read_only=True)
     sku = serializers.CharField(source='inventory_item.sku', read_only=True)
@@ -252,7 +253,7 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'total_price']
 
 
-class PurchaseSerializer(serializers.ModelSerializer):
+class PurchaseSerializer(TenantModelSerializer):
     """Serializer for tracking inventory purchases — includes ITC/GST fields."""
     items = PurchaseItemSerializer(many=True, read_only=True)
     payments = PurchasePaymentSerializer(many=True, read_only=True)

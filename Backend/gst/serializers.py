@@ -1,17 +1,31 @@
 """GST Module Serializers"""
 
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer, shared_or_own
 from .models import HSNCode, GSTPayment, GSTReturnStatus
 
 
-class HSNCodeSerializer(serializers.ModelSerializer):
+class HSNCodeSerializer(TenantModelSerializer):
+    is_shared = serializers.SerializerMethodField()
+
     class Meta:
         model = HSNCode
-        fields = '__all__'
+        exclude = ['organization']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
+    def get_is_shared(self, obj) -> bool:
+        return obj.organization_id is None
 
-class GSTPaymentSerializer(serializers.ModelSerializer):
+    def validate_code(self, value):
+        existing = shared_or_own(HSNCode.objects.filter(code=value), self.context['request'].user)
+        if self.instance:
+            existing = existing.exclude(pk=self.instance.pk)
+        if existing.exists():
+            raise serializers.ValidationError('This code already exists.')
+        return value
+
+
+class GSTPaymentSerializer(TenantModelSerializer):
     total_paid = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     created_by_name = serializers.CharField(
         source='created_by.get_full_name', read_only=True
@@ -45,7 +59,7 @@ class GSTPaymentSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
-class GSTReturnStatusSerializer(serializers.ModelSerializer):
+class GSTReturnStatusSerializer(TenantModelSerializer):
     filed_by_name = serializers.CharField(
         source='filed_by.get_full_name', read_only=True
     )

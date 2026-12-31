@@ -51,6 +51,7 @@ from core.models import Role, User, Branch
 from core.exceptions import JobReadOnlyError, InvalidStatusTransition, ProtectedResourceError
 from core.pagination import OptionalPageSizePagination
 from core.serializers import GenericResponseSerializer, KeyValueSerializer
+from core.throttling import tracking_failures
 
 class PickupRequestViewSet(BranchScopedMixin, viewsets.ModelViewSet):
     """
@@ -241,6 +242,7 @@ class PublicTrackingView(APIView):
         digits = ''.join(ch for ch in phone if ch.isdigit())
         if len(digits) < 10:
             raise NotFound(self.TRACKING_ERROR)
+        tracking_failures.check(job_number)
         queryset = JobCard.objects.select_for_update() if lock else JobCard.objects
         job = queryset.filter(
             job_number=job_number,
@@ -248,6 +250,7 @@ class PublicTrackingView(APIView):
             tracking_pin=pin,
         ).first()
         if not job:
+            tracking_failures.record_failure(job_number)
             raise NotFound(self.TRACKING_ERROR)
         return job
 

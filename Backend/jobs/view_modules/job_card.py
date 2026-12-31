@@ -448,7 +448,7 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         serializer = PartRequestSerializer(data={
             **request.data,
             'job': str(job.id)
-        })
+        }, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save(requested_by=request.user)
 
@@ -481,7 +481,7 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
             'uploaded_by': str(request.user.id),
         }
 
-        serializer = JobPhotoSerializer(data=data)
+        serializer = JobPhotoSerializer(data=data, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
 
@@ -496,7 +496,7 @@ class JobCardViewSet(BranchScopedMixin, viewsets.ModelViewSet):
             **request.data,
             'job': str(job.id),
             'created_by': str(request.user.id)
-        })
+        }, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
 

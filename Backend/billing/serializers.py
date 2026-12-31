@@ -14,6 +14,7 @@ from billing.models import (
 )
 from decimal import Decimal
 from core.permissions import get_requested_branch_id, require_accessible_branch
+from core.tenant_relations import TenantModelSerializer, TenantPrimaryKeyRelatedField
 
 
 def _related_branch_id(obj):
@@ -36,7 +37,7 @@ def _validate_line_item_branch(item_data, branch_id):
             })
 
 
-class InvoiceLineItemSerializer(serializers.ModelSerializer):
+class InvoiceLineItemSerializer(TenantModelSerializer):
     """Serializer for invoice line items."""
     total_with_tax = serializers.SerializerMethodField()
     
@@ -60,7 +61,7 @@ class InvoiceLineItemSerializer(serializers.ModelSerializer):
         return str(obj.amount + obj.cgst_amount + obj.sgst_amount + obj.igst_amount)
 
 
-class PaymentSerializer(serializers.ModelSerializer):
+class PaymentSerializer(TenantModelSerializer):
     """Serializer for payments."""
     payment_method_display = serializers.CharField(
         source='get_payment_method_display', read_only=True
@@ -80,7 +81,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'received_by', 'created_at']
 
 
-class InvoiceSerializer(serializers.ModelSerializer):
+class InvoiceSerializer(TenantModelSerializer):
     """Full invoice serializer."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     branch_details = serializers.SerializerMethodField()
@@ -138,7 +139,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
         return BranchSerializer(obj.branch, context=self.context).data
 
 
-class InvoiceListSerializer(serializers.ModelSerializer):
+class InvoiceListSerializer(TenantModelSerializer):
     """Lightweight invoice serializer for listings."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     job_number = serializers.CharField(source='job.job_number', read_only=True)
@@ -153,7 +154,7 @@ class InvoiceListSerializer(serializers.ModelSerializer):
             'paid_amount', 'balance_due', 'status', 'status_display',
             'is_finalized', 'total_tax'
         ]
-class AddLineItemSerializer(serializers.ModelSerializer):
+class AddLineItemSerializer(TenantModelSerializer):
     """Serializer for adding line items to invoice."""
 
     def validate(self, data):
@@ -171,7 +172,7 @@ class AddLineItemSerializer(serializers.ModelSerializer):
         ]
 
 
-class InvoiceCreateSerializer(serializers.ModelSerializer):
+class InvoiceCreateSerializer(TenantModelSerializer):
     """Serializer for creating DRAFT invoices."""
     job_id = serializers.UUIDField(required=False, allow_null=True)
     customer_id = serializers.UUIDField(required=False, allow_null=True)
@@ -340,7 +341,7 @@ class InvoiceCreateSerializer(serializers.ModelSerializer):
         return invoice
 
 
-class LineItemUpdateSerializer(serializers.ModelSerializer):
+class LineItemUpdateSerializer(TenantModelSerializer):
     """Serializer for validating line item updates."""
 
     def validate(self, data):
@@ -349,12 +350,12 @@ class LineItemUpdateSerializer(serializers.ModelSerializer):
             _validate_line_item_branch(data, invoice.branch_id)
         return data
     id = serializers.UUIDField(required=False)
-    inventory_item = serializers.PrimaryKeyRelatedField(
+    inventory_item = TenantPrimaryKeyRelatedField(
         queryset=InvoiceLineItem._meta.get_field('inventory_item').related_model.objects.all(),
         required=False, 
         allow_null=True
     )
-    job_part_usage = serializers.PrimaryKeyRelatedField(
+    job_part_usage = TenantPrimaryKeyRelatedField(
         queryset=InvoiceLineItem._meta.get_field('job_part_usage').related_model.objects.all(),
         required=False,
         allow_null=True
@@ -369,7 +370,7 @@ class LineItemUpdateSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['unit'] # Unit usually comes from inventory key
 
-class InvoiceUpdateSerializer(serializers.ModelSerializer):
+class InvoiceUpdateSerializer(TenantModelSerializer):
     """Serializer for updating invoices with nested line items."""
     line_items = LineItemUpdateSerializer(many=True, required=False)
     
@@ -538,7 +539,7 @@ class RecordPaymentSerializer(serializers.Serializer):
         return value
 
 
-class CreditNoteSerializer(serializers.ModelSerializer):
+class CreditNoteSerializer(TenantModelSerializer):
     """Serializer for credit notes."""
     invoice_number = serializers.CharField(source='invoice.invoice_number', read_only=True)
     created_by_name = serializers.CharField(source='created_by.get_full_name', read_only=True)
@@ -704,7 +705,7 @@ class InvoiceStatsSerializer(serializers.Serializer):
     partial_count = serializers.IntegerField()
 
 
-class InvoiceEditHistorySerializer(serializers.ModelSerializer):
+class InvoiceEditHistorySerializer(TenantModelSerializer):
     """Serializer for invoice edit history."""
     edited_by_name = serializers.CharField(
         source='edited_by.get_full_name', read_only=True

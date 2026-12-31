@@ -51,6 +51,9 @@ from core.models import Role, User, Branch
 from core.exceptions import JobReadOnlyError, InvalidStatusTransition, ProtectedResourceError
 from core.pagination import OptionalPageSizePagination
 from core.serializers import GenericResponseSerializer, KeyValueSerializer
+from core.tenant_relations import (
+    check_can_edit_list_entry, list_owner, shared_or_own,
+)
 
 class PartRequestViewSet(BranchScopedMixin, viewsets.ModelViewSet):
     """ViewSet for part requests."""
@@ -149,7 +152,7 @@ class DropdownOptionViewSet(viewsets.ModelViewSet):
         return [IsAuthenticated(), IsOwnerOrManager()]
 
     def get_queryset(self):
-        queryset = DropdownOption.objects.all()
+        queryset = shared_or_own(DropdownOption.objects.all(), self.request.user)
 
         # Filter by device_type: returns matching + universal (NULL) options
         device_type = self.request.query_params.get('device_type')
@@ -164,3 +167,14 @@ class DropdownOptionViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(is_active=True)
 
         return queryset
+
+    def perform_create(self, serializer):
+        serializer.save(organization=list_owner(self.request.user))
+
+    def perform_update(self, serializer):
+        check_can_edit_list_entry(self.request.user, serializer.instance)
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        check_can_edit_list_entry(self.request.user, instance)
+        instance.delete()

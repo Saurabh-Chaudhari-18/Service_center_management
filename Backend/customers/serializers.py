@@ -5,6 +5,7 @@ Customer serializers.
 from rest_framework import serializers
 from customers.models import Customer, CustomerDocument
 from core.models import Branch
+from core.tenant_relations import TenantModelSerializer
 
 
 def mobile_variants(mobile):
@@ -17,7 +18,7 @@ def mobile_variants(mobile):
     return variants
 
 
-class CustomerDocumentSerializer(serializers.ModelSerializer):
+class CustomerDocumentSerializer(TenantModelSerializer):
     """Serializer for customer documents."""
     
     class Meta:
@@ -29,7 +30,7 @@ class CustomerDocumentSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
 
-class CustomerSerializer(serializers.ModelSerializer):
+class CustomerSerializer(TenantModelSerializer):
     """Serializer for Customer model."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     full_name = serializers.CharField(source='get_full_name', read_only=True)
@@ -103,7 +104,7 @@ class CustomerSerializer(serializers.ModelSerializer):
         return value
 
 
-class CustomerCreateSerializer(serializers.ModelSerializer):
+class CustomerCreateSerializer(TenantModelSerializer):
     """Serializer for creating customers."""
 
     class Meta:
@@ -161,7 +162,7 @@ class CustomerCreateSerializer(serializers.ModelSerializer):
         return data
 
 
-class CustomerMinimalSerializer(serializers.ModelSerializer):
+class CustomerMinimalSerializer(TenantModelSerializer):
     """Minimal customer serializer for nested representations."""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
     
@@ -177,7 +178,7 @@ class CustomerSearchSerializer(serializers.Serializer):
     branch = serializers.UUIDField(required=False)
 
 
-class CustomerServiceHistorySerializer(serializers.ModelSerializer):
+class CustomerServiceHistorySerializer(TenantModelSerializer):
     """Serializer for customer service history."""
     full_name = serializers.CharField(source='get_full_name', read_only=True)
     total_spent = serializers.DecimalField(

@@ -170,7 +170,7 @@ class JobCard(TimeStampedModel):
     )
     job_number = models.CharField(
         max_length=50,
-        unique=True,
+        db_index=True,
         help_text="Auto-generated branch-scoped job number"
     )
     tracking_pin = models.CharField(
@@ -351,10 +351,12 @@ class JobCard(TimeStampedModel):
         indexes = [
             models.Index(fields=['branch', 'status']),
             models.Index(fields=['branch', 'status', 'created_at']),  # pending-jobs dashboard
-            models.Index(fields=['branch', 'job_number']),
             models.Index(fields=['customer']),
             models.Index(fields=['assigned_technician', 'status']),
             models.Index(fields=['created_at']),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['branch', 'job_number'], name='unique_branch_job_number'),
         ]
 
     def __str__(self):

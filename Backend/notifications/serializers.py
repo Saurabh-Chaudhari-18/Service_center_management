@@ -3,13 +3,14 @@ Notification serializers.
 """
 
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer
 from notifications.models import (
     NotificationLog, NotificationTemplate, InternalAlert,
     NotificationType, NotificationChannel
 )
 
 
-class NotificationTemplateSerializer(serializers.ModelSerializer):
+class NotificationTemplateSerializer(TenantModelSerializer):
     """Serializer for notification templates."""
     notification_type_display = serializers.CharField(
         source='get_notification_type_display', read_only=True
@@ -28,7 +29,7 @@ class NotificationTemplateSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
-class NotificationLogSerializer(serializers.ModelSerializer):
+class NotificationLogSerializer(TenantModelSerializer):
     """Serializer for notification logs."""
     notification_type_display = serializers.CharField(
         source='get_notification_type_display', read_only=True
@@ -54,7 +55,7 @@ class NotificationLogSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class InternalAlertSerializer(serializers.ModelSerializer):
+class InternalAlertSerializer(TenantModelSerializer):
     """Serializer for internal alerts."""
     read_by_name = serializers.CharField(
         source='read_by.get_full_name', read_only=True

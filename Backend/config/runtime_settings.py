@@ -35,7 +35,20 @@ def build_runtime_settings(env, time_zone):
                 'OPTIONS': cache_options,
                 'KEY_PREFIX': cache_key_prefix,
                 'TIMEOUT': 300,
-            }
+            },
+            # Rate limits must notice when Redis fails: see core/throttling.py.
+            'throttle': {
+                'BACKEND': 'django_redis.cache.RedisCache',
+                'LOCATION': redis_url,
+                'OPTIONS': {
+                    **cache_options,
+                    'IGNORE_EXCEPTIONS': False,
+                    'SOCKET_CONNECT_TIMEOUT': 2,
+                    'SOCKET_TIMEOUT': 2,
+                },
+                'KEY_PREFIX': cache_key_prefix,
+                'TIMEOUT': 300,
+            },
         }
     else:
         caches = {

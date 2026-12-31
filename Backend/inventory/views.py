@@ -28,6 +28,7 @@ from core.permissions import (
     IsOwnerOrManager
 )
 from core.models import Role
+from core.tenant_relations import get_usable
 from tenancy.db_context import allow_tenant_branches
 from core.exceptions import InsufficientInventory, ProtectedResourceError
 from core.pagination import OptionalPageSizePagination
@@ -131,10 +132,9 @@ class InventoryItemViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         job = None
         if 'job_id' in serializer.validated_data:
             from jobs.models import JobCard
-            try:
-                job = JobCard.objects.get(pk=serializer.validated_data['job_id'])
-            except JobCard.DoesNotExist:
-                pass
+            job = get_usable(
+                request, JobCard, serializer.validated_data['job_id'], {'job_id': 'Job not found.'},
+            )
         
         try:
             item.deduct_stock(

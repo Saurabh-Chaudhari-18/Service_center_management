@@ -47,6 +47,7 @@ vi.mock("@/lib/api/services", () => ({
 
 import GSTR1Page from "@/app/gst/gstr1/page";
 import GSTR3BPage from "@/app/gst/gstr3b/page";
+import { gstApi } from "@/lib/api/services";
 import HSNPage from "@/app/gst/hsn/page";
 import ITCRegisterPage from "@/app/gst/itc/page";
 import OutputRegisterPage from "@/app/gst/output/page";
@@ -115,6 +116,16 @@ describe("HSN page smoke tests", () => {
     expect(
       screen.getByRole("heading", { name: /HSN \/ SAC Code Master/i }),
     ).toBeInTheDocument();
+  });
+
+  it("lets a business edit its own codes but not the shared ones", async () => {
+    vi.mocked(gstApi.getHSNCodes).mockResolvedValueOnce([
+      { id: "1", code: "111", code_type: "SAC", description: "shared", default_gst_rate: 18, is_shared: true },
+      { id: "2", code: "222", code_type: "SAC", description: "own", default_gst_rate: 18, is_shared: false },
+    ]);
+    wrap(<HSNPage />);
+    expect(await screen.findByRole("button", { name: "Edit 222" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit 111" })).not.toBeInTheDocument();
   });
 
   it("shows Add Code button", () => {

@@ -21,13 +21,22 @@ class HSNCode(TimeStampedModel):
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
+    organization = models.ForeignKey(
+        'core.Organization',
+        on_delete=models.CASCADE,
+        related_name='+',
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Business that added this entry. Empty means shared by all."
+    )
+
     CODE_TYPE_CHOICES = [
         ('HSN', 'HSN — Goods'),
         ('SAC', 'SAC — Services'),
     ]
     code = models.CharField(
         max_length=10,
-        unique=True,
         help_text="HSN or SAC code (e.g. 998711 or 84733099)"
     )
     code_type = models.CharField(
@@ -51,6 +60,15 @@ class HSNCode(TimeStampedModel):
         ordering = ['code']
         verbose_name = 'HSN/SAC Code'
         verbose_name_plural = 'HSN/SAC Codes'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['code'], condition=models.Q(organization__isnull=True), name='unique_shared_hsn_code',
+            ),
+            models.UniqueConstraint(
+                fields=['organization', 'code'], condition=models.Q(organization__isnull=False),
+                name='unique_organization_hsn_code',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.code} — {self.description} ({self.default_gst_rate}%)"

@@ -3,6 +3,7 @@ Marketing serializers.
 """
 
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer
 from marketing.models import (
     ReminderConfig, ServiceReminder,
     ReviewConfig, ReviewRequest,
@@ -10,7 +11,7 @@ from marketing.models import (
 )
 
 
-class ReminderConfigSerializer(serializers.ModelSerializer):
+class ReminderConfigSerializer(TenantModelSerializer):
     """Serializer for reminder configuration."""
     class Meta:
         model = ReminderConfig
@@ -22,7 +23,7 @@ class ReminderConfigSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
-class ServiceReminderSerializer(serializers.ModelSerializer):
+class ServiceReminderSerializer(TenantModelSerializer):
     """Serializer for service reminders."""
     customer_name = serializers.CharField(
         source='customer.get_full_name', read_only=True
@@ -45,7 +46,7 @@ class ServiceReminderSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
-class ReviewConfigSerializer(serializers.ModelSerializer):
+class ReviewConfigSerializer(TenantModelSerializer):
     """Serializer for review configuration."""
     class Meta:
         model = ReviewConfig
@@ -57,7 +58,7 @@ class ReviewConfigSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
-class ReviewRequestSerializer(serializers.ModelSerializer):
+class ReviewRequestSerializer(TenantModelSerializer):
     """Serializer for review requests."""
     customer_name = serializers.CharField(
         source='customer.get_full_name', read_only=True
@@ -76,7 +77,7 @@ class ReviewRequestSerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
-class CustomerLedgerEntrySerializer(serializers.ModelSerializer):
+class CustomerLedgerEntrySerializer(TenantModelSerializer):
     """Serializer for customer ledger entries."""
     customer_name = serializers.CharField(
         source='customer.get_full_name', read_only=True
@@ -107,7 +108,7 @@ class CustomerLedgerEntrySerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'running_balance', 'created_by', 'created_at', 'updated_at']
 
 
-class CustomerLedgerCreateSerializer(serializers.ModelSerializer):
+class CustomerLedgerCreateSerializer(TenantModelSerializer):
     """Serializer for creating ledger entries."""
     def validate(self, attrs):
         branch = attrs.get('branch')

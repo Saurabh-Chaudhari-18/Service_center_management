@@ -14,9 +14,10 @@ from jobs.models import (
 )
 from customers.serializers import CustomerMinimalSerializer
 from core.models import User
+from core.tenant_relations import TenantModelSerializer
 
 
-class OutsourceVendorSerializer(serializers.ModelSerializer):
+class OutsourceVendorSerializer(TenantModelSerializer):
     """Full CRUD serializer for outsource vendors."""
     class Meta:
         model = OutsourceVendor
@@ -28,7 +29,7 @@ class OutsourceVendorSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
-class OutsourcedRepairSerializer(serializers.ModelSerializer):
+class OutsourcedRepairSerializer(TenantModelSerializer):
     """Serializer for outsourced repair records (job-based or inventory warranty repairs)."""
     vendor_name = serializers.CharField(source='vendor.name', read_only=True)
     vendor_phone = serializers.CharField(source='vendor.phone', read_only=True)

@@ -106,7 +106,7 @@ class PurchaseOrder(TimeStampedModel):
     )
 
     # PO Details
-    po_number = models.CharField(max_length=50, unique=True)
+    po_number = models.CharField(max_length=50)
     order_date = models.DateField()
     expected_delivery_date = models.DateField(null=True, blank=True)
     status = models.CharField(
@@ -142,6 +142,9 @@ class PurchaseOrder(TimeStampedModel):
         indexes = [
             models.Index(fields=['branch', 'status']),
             models.Index(fields=['supplier']),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['branch', 'po_number'], name='unique_branch_po_number'),
         ]
 
     def __str__(self):
