@@ -45,7 +45,9 @@ def test_password_guessing_is_paused_for_that_login_only(api_client, owner, tech
     assert login(technician, 'testpass123') == 200
 
 
-def test_a_correct_password_clears_earlier_mistakes(api_client, owner):
+def test_a_correct_password_clears_earlier_mistakes(api_client, owner, monkeypatch):
+    # Leaves only the per-login limit; the general one allows 10 logins a minute.
+    monkeypatch.setattr(SimpleRateThrottle, 'allow_request', lambda *args: True)
     def login(password):
         return api_client.post(
             '/api/auth/token/', {'email': owner.email, 'password': password}, format='json',
