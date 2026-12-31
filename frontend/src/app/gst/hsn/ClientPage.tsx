@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { gstApi } from "@/lib/api/services";
 import { Hash, Plus, Search, Pencil } from "lucide-react";
 import { Modal, Button, Input, Select } from "@/components/ui";
+import { useAuth } from "@/context/AuthContext";
 
 const DEFAULT_FORM = { code: "", code_type: "SAC", description: "", default_gst_rate: "18" };
 type HSNFormState = typeof DEFAULT_FORM;
@@ -16,6 +17,8 @@ interface HSNCodeRecord {
   code_type: string;
   description: string;
   default_gst_rate: number | string;
+  /** Shared codes are the same for every business, so only Super Admins edit them. */
+  is_shared?: boolean;
 }
 
 interface GSTFormModalProps {
@@ -84,6 +87,7 @@ function GSTFormModal({ isOpen, title, onSave, onClose, loading, form, setForm }
 
 export default function HSNPage() {
   const qc = useQueryClient();
+  const { isRole } = useAuth();
   const [search, setSearch] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<HSNCodeRecord | null>(null);
@@ -173,9 +177,13 @@ export default function HSNPage() {
                   <td className="px-4 py-3 text-neutral-700">{c.description}</td>
                   <td className="px-4 py-3 font-semibold">{c.default_gst_rate}%</td>
                   <td className="px-4 py-3">
-                    <button type="button" onClick={() => openEdit(c)} className="text-neutral-400 hover:text-neutral-700">
-                      <Pencil className="w-4 h-4" />
-                    </button>
+                    {c.is_shared && !isRole("SUPER_ADMIN") ? (
+                      <span className="text-xs text-neutral-500">Shared</span>
+                    ) : (
+                      <button type="button" aria-label={`Edit ${c.code}`} onClick={() => openEdit(c)} className="text-neutral-400 hover:text-neutral-700">
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))

@@ -6,6 +6,7 @@ from rest_framework import serializers
 from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
 from core.models import Organization, Branch, User, Role, UserSession, RolePermission
+from core.tenant_relations import TenantModelSerializer, TenantPrimaryKeyRelatedField
 
 
 def _validate_upi_id(value):
@@ -16,7 +17,7 @@ def _validate_upi_id(value):
     return value
 
 
-class OrganizationSerializer(serializers.ModelSerializer):
+class OrganizationSerializer(TenantModelSerializer):
     """Serializer for Organization model."""
     branches_count = serializers.SerializerMethodField()
     users_count = serializers.SerializerMethodField()
@@ -44,7 +45,7 @@ class OrganizationSerializer(serializers.ModelSerializer):
         return obj.users.filter(is_active=True).count()
 
 
-class OrganizationCreateSerializer(serializers.ModelSerializer):
+class OrganizationCreateSerializer(TenantModelSerializer):
     """Serializer for creating an Organization with initial owner."""
     owner_email = serializers.EmailField(write_only=True)
     owner_password = serializers.CharField(write_only=True, validators=[validate_password])
@@ -98,7 +99,7 @@ class OrganizationCreateSerializer(serializers.ModelSerializer):
         return organization
 
 
-class OrganizationBrandingSerializer(serializers.ModelSerializer):
+class OrganizationBrandingSerializer(TenantModelSerializer):
     """Lightweight serializer for organization branding data.
     Used by the frontend sidebar, header, and other UI elements."""
     
@@ -111,7 +112,7 @@ class OrganizationBrandingSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class BranchSerializer(serializers.ModelSerializer):
+class BranchSerializer(TenantModelSerializer):
     """Serializer for Branch model."""
     organization_name = serializers.CharField(source='organization.name', read_only=True)
     users_count = serializers.SerializerMethodField()
@@ -209,7 +210,7 @@ class BranchSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
-class BranchMinimalSerializer(serializers.ModelSerializer):
+class BranchMinimalSerializer(TenantModelSerializer):
     """Minimal branch serializer for nested representations."""
     
     class Meta:
@@ -217,11 +218,11 @@ class BranchMinimalSerializer(serializers.ModelSerializer):
         fields = ['id', 'name', 'code', 'city', 'gst_enabled']
 
 
-class UserSerializer(serializers.ModelSerializer):
+class UserSerializer(TenantModelSerializer):
     """Serializer for User model."""
     organization_name = serializers.CharField(source='organization.name', read_only=True)
     branches = BranchMinimalSerializer(many=True, read_only=True)
-    branch_ids = serializers.PrimaryKeyRelatedField(
+    branch_ids = TenantPrimaryKeyRelatedField(
         many=True,
         queryset=Branch.objects.all(),
         write_only=True,
@@ -266,7 +267,7 @@ class UserSerializer(serializers.ModelSerializer):
         return RolePermission.get_permissions_for_role(obj.role)
 
 
-class UserCreateSerializer(serializers.ModelSerializer):
+class UserCreateSerializer(TenantModelSerializer):
     """Serializer for creating a new User."""
     password = serializers.CharField(
         write_only=True,
@@ -277,7 +278,7 @@ class UserCreateSerializer(serializers.ModelSerializer):
         write_only=True,
         style={'input_type': 'password'}
     )
-    branch_ids = serializers.PrimaryKeyRelatedField(
+    branch_ids = TenantPrimaryKeyRelatedField(
         many=True,
         queryset=Branch.objects.all(),
         write_only=True,
@@ -355,9 +356,9 @@ class UserCreateSerializer(serializers.ModelSerializer):
         return user
 
 
-class UserUpdateSerializer(serializers.ModelSerializer):
+class UserUpdateSerializer(TenantModelSerializer):
     """Serializer for updating User."""
-    branch_ids = serializers.PrimaryKeyRelatedField(
+    branch_ids = TenantPrimaryKeyRelatedField(
         many=True,
         queryset=Branch.objects.all(),
         write_only=True,
@@ -468,7 +469,7 @@ class ChangePasswordSerializer(serializers.Serializer):
         return user
 
 
-class UserSessionSerializer(serializers.ModelSerializer):
+class UserSessionSerializer(TenantModelSerializer):
     """Serializer for user sessions."""
     user_email = serializers.CharField(source='user.email', read_only=True)
     branch_name = serializers.CharField(source='current_branch.name', read_only=True)

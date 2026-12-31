@@ -21,6 +21,7 @@ from identity.simplejwt_serializers import (
     TokenRefreshSerializer,
 )
 from core.serializers import EmptySerializer
+from core.throttling import login_failures
 
 
 def _cookie_options(request):
@@ -90,10 +91,12 @@ class ThrottledTokenObtainPairView(TokenObtainPairView):
 
         serializer = self.get_serializer(data=request.data)
         email = request.data.get('email', '')
+        login_failures.check(email)
 
         try:
             serializer.is_valid(raise_exception=True)
         except AuthenticationFailed:
+            login_failures.record_failure(email)
             AuditLogService.log_login(
                 email=email,
                 success=False,
@@ -102,6 +105,7 @@ class ThrottledTokenObtainPairView(TokenObtainPairView):
             )
             raise
 
+        login_failures.reset(email)
         AuditLogService.log_login(
             email=email,
             success=True,

@@ -3,10 +3,11 @@ Enquiry serializers.
 """
 
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer
 from enquiries.models import Enquiry, EnquiryNote, LeadSource, EnquiryStatus
 
 
-class EnquiryNoteSerializer(serializers.ModelSerializer):
+class EnquiryNoteSerializer(TenantModelSerializer):
     """Serializer for enquiry notes."""
     created_by_name = serializers.CharField(
         source='created_by.get_full_name', read_only=True
@@ -21,7 +22,7 @@ class EnquiryNoteSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_by', 'created_at']
 
 
-class EnquirySerializer(serializers.ModelSerializer):
+class EnquirySerializer(TenantModelSerializer):
     """Full enquiry serializer."""
     source_display = serializers.CharField(
         source='get_source_display', read_only=True
@@ -62,7 +63,7 @@ class EnquirySerializer(serializers.ModelSerializer):
         ]
 
 
-class EnquiryListSerializer(serializers.ModelSerializer):
+class EnquiryListSerializer(TenantModelSerializer):
     """Lightweight enquiry list serializer."""
     source_display = serializers.CharField(
         source='get_source_display', read_only=True
@@ -82,7 +83,7 @@ class EnquiryListSerializer(serializers.ModelSerializer):
         ]
 
 
-class EnquiryCreateSerializer(serializers.ModelSerializer):
+class EnquiryCreateSerializer(TenantModelSerializer):
     """Serializer for creating enquiries."""
 
     class Meta:

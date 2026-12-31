@@ -60,6 +60,12 @@ describe("Login page", () => {
     expect(() => render(<LoginPage />)).not.toThrow();
   });
 
+  it("offers demo logins for shop roles but never for Super Admin", () => {
+    render(<LoginPage />);
+    expect(screen.getByRole("button", { name: "Owner" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /super admin/i })).not.toBeInTheDocument();
+  });
+
   it("shows the ServiceHub branding", () => {
     render(<LoginPage />);
     expect(screen.getByText("ServiceHub")).toBeInTheDocument();

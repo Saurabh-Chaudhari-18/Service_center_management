@@ -1,5 +1,7 @@
 """Database tenant context used by PostgreSQL row-level-security policies."""
 
+from contextlib import contextmanager
+
 from django.db import connections
 from django.db.backends.signals import connection_created
 from django.dispatch import receiver
@@ -67,6 +69,25 @@ def allow_tenant_branches(branch_ids, using="default"):
         current = {value for value in (cursor.fetchone()[0] or "").split(",") if value}
     allowed = current | {str(pk) for pk in branch_ids}
     _set(connection, **{"app.allowed_branches": ",".join(sorted(allowed))})
+
+
+@contextmanager
+def tenant_branches(branch_ids, using="default"):
+    """Reach these branches' rows inside the block only.
+
+    Use it in a transaction: if the block fails, PostgreSQL's rollback restores
+    the previous setting.
+    """
+    connection = connections[using]
+    if connection.vendor != "postgresql":
+        yield
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting('app.allowed_branches', true)")
+        previous = cursor.fetchone()[0] or ""
+    allow_tenant_branches(branch_ids, using=using)
+    yield
+    _set(connection, **{"app.allowed_branches": previous})
 
 
 def row_level_security_enforced(using="default"):

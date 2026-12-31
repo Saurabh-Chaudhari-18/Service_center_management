@@ -4,6 +4,7 @@ Job Card serializers with status validation and lifecycle support.
 
 from rest_framework import serializers
 from django.db import transaction
+from django.db.models import Q
 from jobs.models import (
     JobCard, JobStatus, JobStatusHistory, JobAccessory,
     JobPhoto, JobNote, PartRequest, DiagnosisPart, ALLOWED_STATUS_TRANSITIONS,
@@ -14,11 +15,12 @@ from jobs.models import (
 )
 from customers.serializers import CustomerMinimalSerializer
 from core.models import User
+from core.tenant_relations import TenantModelSerializer, get_usable
 
 
 from jobs.serializer_modules.common import *  # noqa: F401,F403
 
-class JobCardSerializer(serializers.ModelSerializer):
+class JobCardSerializer(TenantModelSerializer):
     """Full job card serializer."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     customer = CustomerMinimalSerializer(read_only=True)
@@ -97,7 +99,7 @@ class JobCardSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("You do not have access to this branch.")
         return value
 
-    def _resolve_dropdown_ids(self, json_data):
+    def _resolve_dropdown_ids(self, obj, json_data):
         """Resolve dropdown option IDs to labels."""
         if not json_data or not isinstance(json_data, dict):
             # Legacy text data
@@ -112,7 +114,8 @@ class JobCardSerializer(serializers.ModelSerializer):
             return other_text or ''
 
         options = DropdownOption.objects.filter(
-            id__in=selected_ids
+            Q(organization__isnull=True) | Q(organization=obj.branch and obj.branch.organization_id),
+            id__in=selected_ids,
         ).values_list('label', flat=True)
         labels = list(options)
 
@@ -122,10 +125,10 @@ class JobCardSerializer(serializers.ModelSerializer):
         return ', '.join(labels)
 
     def get_physical_condition_display(self, obj) -> str:
-        return self._resolve_dropdown_ids(obj.physical_condition)
+        return self._resolve_dropdown_ids(obj, obj.physical_condition)
 
     def get_engineer_diagnosis_display(self, obj) -> str:
-        return self._resolve_dropdown_ids(obj.engineer_diagnosis)
+        return self._resolve_dropdown_ids(obj, obj.engineer_diagnosis)
 
     def get_outsourced_repairs(self, obj) -> list:
         """Serialize outsourced repair records (lazy import to avoid forward reference)."""
@@ -137,7 +140,7 @@ class JobCardSerializer(serializers.ModelSerializer):
         return OutsourcedRepairSerializer(repairs, many=True).data
 
 
-class JobCardCreateSerializer(serializers.ModelSerializer):
+class JobCardCreateSerializer(TenantModelSerializer):
     """Serializer for creating job cards."""
     customer_id = serializers.UUIDField()
     accessories = serializers.ListField(
@@ -236,7 +239,7 @@ class JobCardCreateSerializer(serializers.ModelSerializer):
 
 
 
-class JobCardUpdateSerializer(serializers.ModelSerializer):
+class JobCardUpdateSerializer(TenantModelSerializer):
     """
     Serializer for full job card updates (Owner only).
     Allows updating accessories and other read-only fields.
@@ -260,6 +263,12 @@ class JobCardUpdateSerializer(serializers.ModelSerializer):
             'accessories', 'additional_comments', 'received_date'
         ]
         read_only_fields = ['id', 'job_number', 'branch']
+
+    def validate_customer_id(self, value):
+        from customers.models import Customer
+        if value is not None:
+            get_usable(self.context['request'], Customer, value, "Customer not found.")
+        return value
 
     @transaction.atomic
     def update(self, instance, validated_data):
@@ -292,7 +301,7 @@ class JobCardUpdateSerializer(serializers.ModelSerializer):
         return instance
 
 
-class JobCardListSerializer(serializers.ModelSerializer):
+class JobCardListSerializer(TenantModelSerializer):
     """Lightweight serializer for job card listings."""
     customer_name = serializers.CharField(source='customer.get_full_name', read_only=True)
     customer_mobile = serializers.CharField(source='customer.mobile', read_only=True)

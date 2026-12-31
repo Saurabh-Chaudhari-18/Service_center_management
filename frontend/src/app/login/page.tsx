@@ -16,7 +16,6 @@ import {
   BriefcaseBusiness,
   Phone,
   Calculator,
-  ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { Button, Input } from "@/components/ui";
@@ -42,7 +41,6 @@ const DEMO_ACCOUNTS: Array<{
   { label: "Technician", email: "demo-tech@scm.local", icon: Wrench },
   { label: "Receptionist", email: "demo-reception@scm.local", icon: Phone },
   { label: "Accountant", email: "demo-accounts@scm.local", icon: Calculator },
-  { label: "Super Admin", email: "demo-superadmin@scm.local", icon: ShieldCheck },
 ];
 
 // =====================================================

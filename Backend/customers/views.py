@@ -152,7 +152,7 @@ class CustomerViewSet(BranchScopedMixin, viewsets.ModelViewSet):
         serializer = CustomerDocumentSerializer(data={
             **request.data,
             'customer': customer.pk
-        })
+        }, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
         

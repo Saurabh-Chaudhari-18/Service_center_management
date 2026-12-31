@@ -4,10 +4,11 @@ Expense serializers — updated with ITC fields.
 
 from decimal import Decimal
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer
 from expenses.models import Expense, ExpenseCategory
 
 
-class ExpenseSerializer(serializers.ModelSerializer):
+class ExpenseSerializer(TenantModelSerializer):
     """Full expense serializer — includes ITC fields."""
     category_display = serializers.CharField(
         source='get_category_display', read_only=True
@@ -51,7 +52,7 @@ class ExpenseSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class ExpenseListSerializer(serializers.ModelSerializer):
+class ExpenseListSerializer(TenantModelSerializer):
     """Lightweight serializer for listings."""
     category_display = serializers.CharField(
         source='get_category_display', read_only=True
@@ -66,7 +67,7 @@ class ExpenseListSerializer(serializers.ModelSerializer):
         ]
 
 
-class ExpenseCreateSerializer(serializers.ModelSerializer):
+class ExpenseCreateSerializer(TenantModelSerializer):
     """Serializer for creating/updating expenses — includes ITC fields."""
 
     class Meta:

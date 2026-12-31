@@ -15,6 +15,15 @@ class DropdownOption(TimeStampedModel):
     Allows dynamic add/remove of options from the admin panel or API.
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        'core.Organization',
+        on_delete=models.CASCADE,
+        related_name='+',
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Business that added this entry. Empty means shared by all."
+    )
     category = models.CharField(
         max_length=30,
         choices=DropdownCategory.choices,

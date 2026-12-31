@@ -14,9 +14,10 @@ from jobs.models import (
 )
 from customers.serializers import CustomerMinimalSerializer
 from core.models import User
+from core.tenant_relations import TenantModelSerializer
 
 
-class DropdownOptionSerializer(serializers.ModelSerializer):
+class DropdownOptionSerializer(TenantModelSerializer):
     """Serializer for dropdown options."""
     category_display = serializers.CharField(
         source='get_category_display', read_only=True
@@ -24,6 +25,7 @@ class DropdownOptionSerializer(serializers.ModelSerializer):
     device_type_display = serializers.CharField(
         source='get_device_type_display', read_only=True
     )
+    is_shared = serializers.SerializerMethodField()
 
     class Meta:
         model = DropdownOption
@@ -31,12 +33,15 @@ class DropdownOptionSerializer(serializers.ModelSerializer):
             'id', 'category', 'category_display',
             'device_type', 'device_type_display',
             'label', 'display_order', 'is_active', 'has_text_input',
-            'created_at', 'updated_at'
+            'is_shared', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
 
+    def get_is_shared(self, obj) -> bool:
+        return obj.organization_id is None
 
-class JobAccessorySerializer(serializers.ModelSerializer):
+
+class JobAccessorySerializer(TenantModelSerializer):
     """Serializer for job accessories."""
     accessory_type_display = serializers.CharField(
         source='get_accessory_type_display', read_only=True
@@ -51,7 +56,7 @@ class JobAccessorySerializer(serializers.ModelSerializer):
         read_only_fields = ['id']
 
 
-class JobPhotoSerializer(serializers.ModelSerializer):
+class JobPhotoSerializer(TenantModelSerializer):
     """Serializer for job photos."""
     uploaded_by_name = serializers.CharField(
         source='uploaded_by.get_full_name', read_only=True
@@ -66,7 +71,7 @@ class JobPhotoSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
 
-class JobNoteSerializer(serializers.ModelSerializer):
+class JobNoteSerializer(TenantModelSerializer):
     """Serializer for job notes."""
     created_by_name = serializers.CharField(
         source='created_by.get_full_name', read_only=True
@@ -81,7 +86,7 @@ class JobNoteSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
 
-class JobStatusHistorySerializer(serializers.ModelSerializer):
+class JobStatusHistorySerializer(TenantModelSerializer):
     """Serializer for job status history (read-only)."""
     from_status_display = serializers.CharField(
         source='get_from_status_display', read_only=True
@@ -104,7 +109,7 @@ class JobStatusHistorySerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class PartRequestSerializer(serializers.ModelSerializer):
+class PartRequestSerializer(TenantModelSerializer):
     """Serializer for part requests."""
     requested_by_name = serializers.CharField(
         source='requested_by.get_full_name', read_only=True
@@ -130,7 +135,7 @@ class PartRequestSerializer(serializers.ModelSerializer):
         ]
 
 
-class DiagnosisPartSerializer(serializers.ModelSerializer):
+class DiagnosisPartSerializer(TenantModelSerializer):
     """Serializer for diagnosis spare parts."""
     class Meta:
         model = DiagnosisPart

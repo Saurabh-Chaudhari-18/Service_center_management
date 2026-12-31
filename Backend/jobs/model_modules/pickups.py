@@ -38,7 +38,6 @@ class PickupRequest(TimeStampedModel):
     )
     pickup_number = models.CharField(
         max_length=50,
-        unique=True,
         help_text="Auto-generated pickup request number"
     )
 
@@ -124,6 +123,9 @@ class PickupRequest(TimeStampedModel):
             models.Index(fields=['assigned_technician', 'status']),
             models.Index(fields=['customer']),
             models.Index(fields=['pickup_date']),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['branch', 'pickup_number'], name='unique_branch_pickup_number'),
         ]
 
     def __str__(self):

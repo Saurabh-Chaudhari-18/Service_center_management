@@ -16,6 +16,7 @@ from rest_framework.permissions import IsAuthenticated
 
 from core.permissions import CanViewReports, get_scoped_branches
 from core.models import Branch
+from core.tenant_relations import check_can_edit_list_entry, list_owner, shared_or_own
 from .models import HSNCode, GSTPayment, GSTReturnStatus
 from .serializers import HSNCodeSerializer, GSTPaymentSerializer, GSTReturnStatusSerializer
 
@@ -472,28 +473,31 @@ class GSTViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get', 'post'], url_path='hsn-codes')
     def hsn_codes(self, request):
         if request.method == 'GET':
-            qs = HSNCode.objects.filter(is_active=True)
+            qs = shared_or_own(HSNCode.objects.filter(is_active=True), request.user)
             q = request.query_params.get('q')
             if q:
                 qs = qs.filter(Q(code__icontains=q) | Q(description__icontains=q))
             serializer = HSNCodeSerializer(qs, many=True)
             return Response(serializer.data)
 
-        serializer = HSNCodeSerializer(data=request.data)
+        serializer = HSNCodeSerializer(data=request.data, context={'request': request})
         if serializer.is_valid():
-            serializer.save()
+            serializer.save(organization=list_owner(request.user))
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-    @action(detail=True, methods=['put', 'delete'], url_path='hsn')
+    @action(detail=True, methods=['put', 'patch', 'delete'], url_path='hsn')
     def hsn_detail(self, request, pk=None):
         try:
-            hsn = HSNCode.objects.get(pk=pk)
+            hsn = shared_or_own(HSNCode.objects.all(), request.user).get(pk=pk)
         except HSNCode.DoesNotExist:
             raise NotFound('Not found')
+        check_can_edit_list_entry(request.user, hsn)
 
-        if request.method == 'PUT':
-            serializer = HSNCodeSerializer(hsn, data=request.data, partial=True)
+        if request.method != 'DELETE':
+            serializer = HSNCodeSerializer(
+                hsn, data=request.data, partial=True, context={'request': request},
+            )
             if serializer.is_valid():
                 serializer.save()
                 return Response(serializer.data)

@@ -14,9 +14,10 @@ from jobs.models import (
 )
 from customers.serializers import CustomerMinimalSerializer
 from core.models import User
+from core.tenant_relations import TenantModelSerializer, get_usable
 
 
-class PickupRequestSerializer(serializers.ModelSerializer):
+class PickupRequestSerializer(TenantModelSerializer):
     """Full pickup request serializer."""
     branch_name = serializers.CharField(source='branch.name', read_only=True)
     customer = CustomerMinimalSerializer(read_only=True)
@@ -48,6 +49,11 @@ class PickupRequestSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at'
         ]
 
+    def validate_customer_id(self, value):
+        from customers.models import Customer
+        get_usable(self.context['request'], Customer, value, "Customer not found.")
+        return value
+
     def get_assigned_technician_name(self, obj) -> str:
         if obj.assigned_technician:
             return obj.assigned_technician.get_full_name()
@@ -58,7 +64,7 @@ class PickupRequestSerializer(serializers.ModelSerializer):
         return [{'value': s.value, 'label': s.label} for s in allowed]
 
 
-class PickupRequestCreateSerializer(serializers.ModelSerializer):
+class PickupRequestCreateSerializer(TenantModelSerializer):
     """Serializer for creating pickup requests."""
     customer_id = serializers.UUIDField()
 
@@ -75,11 +81,8 @@ class PickupRequestCreateSerializer(serializers.ModelSerializer):
 
     def validate_customer_id(self, value):
         from customers.models import Customer
-        try:
-            Customer.objects.get(pk=value)
-            return value
-        except Customer.DoesNotExist:
-            raise serializers.ValidationError("Customer not found.")
+        get_usable(self.context['request'], Customer, value, "Customer not found.")
+        return value
 
     def create(self, validated_data):
         from customers.models import Customer
@@ -91,7 +94,7 @@ class PickupRequestCreateSerializer(serializers.ModelSerializer):
         return PickupRequest.objects.create(**validated_data)
 
 
-class PickupRequestListSerializer(serializers.ModelSerializer):
+class PickupRequestListSerializer(TenantModelSerializer):
     """Lightweight serializer for pickup request listings."""
     customer_name = serializers.CharField(source='customer.get_full_name', read_only=True)
     customer_mobile = serializers.CharField(source='customer.mobile', read_only=True)

@@ -311,21 +311,47 @@ class Branch(TimeStampedModel):
             seq.save(update_fields=['last_value', 'period_key'])
             return seq.last_value
 
+    def _next_number(self, kind, period_key, model, field, build, **sequence_options):
+        """
+        Return this branch's next number that its business has not used yet.
+
+        Different businesses may use the same numbers. Branches of one business
+        may not: invoice numbers must be unique for each GSTIN.
+        """
+        from django.apps import apps
+        from django.db import transaction
+        from tenancy.db_context import tenant_branches
+
+        with transaction.atomic():
+            # Makes the business's other branches wait until this number is saved.
+            Organization.objects.select_for_update(no_key=True).get(pk=self.organization_id)
+            siblings = list(
+                Branch.objects.filter(organization_id=self.organization_id).values_list('pk', flat=True)
+            )
+            with tenant_branches(siblings):
+                while True:
+                    number = build(self._next_sequence(kind, period_key, **sequence_options))
+                    used = apps.get_model(model).objects.filter(branch__in=siblings, **{field: number})
+                    if not used.exists():
+                        return number
+
     def get_next_invoice_number(self):
         """Generate a GST-compliant serial number of at most 16 characters."""
         fy = self.get_current_financial_year()
-        sequence = self._next_sequence(
-            BranchSequence.Kind.INVOICE,
-            fy,
-            initial_value=self.invoice_current_number,
-            preserve_unkeyed=True,
-        )
-        if sequence > 99999:
-            raise ValueError('Annual invoice sequence exceeded 99,999 records.')
         prefix = re.sub(r'[^A-Za-z0-9]', '', self.invoice_prefix or 'INV')[:3].upper() or 'INV'
         code = re.sub(r'[^A-Za-z0-9]', '', self.code or 'BR')[:3].upper() or 'BR'
         start_year = fy[2:4]
-        return f"{prefix}{start_year}-{code}-{sequence:05d}"
+
+        def build(sequence):
+            if sequence > 99999:
+                raise ValueError('Annual invoice sequence exceeded 99,999 records.')
+            return f"{prefix}{start_year}-{code}-{sequence:05d}"
+
+        return self._next_number(
+            BranchSequence.Kind.INVOICE, fy, 'billing.Invoice', 'invoice_number', build,
+            initial_value=self.invoice_current_number,
+            preserve_unkeyed=True,
+        )
 
     def get_next_jobcard_number(self, received_date=None):
         """Generate a collision-safe job number with a daily sequence."""
@@ -334,27 +360,35 @@ class Branch(TimeStampedModel):
         if hasattr(target_date, 'date'):
             target_date = target_date.date()
         date_prefix = target_date.strftime('%y%m%d')
-        next_seq = self._next_sequence(BranchSequence.Kind.JOBCARD, date_prefix)
-        return f"{prefix}{date_prefix}{next_seq:03d}"
+        return self._next_number(
+            BranchSequence.Kind.JOBCARD, date_prefix, 'jobs.JobCard', 'job_number',
+            lambda sequence: f"{prefix}{date_prefix}{sequence:03d}",
+        )
 
     def get_next_pickup_number(self):
         """Generate a collision-safe pickup number within the financial year."""
         fy = self.get_current_financial_year()
-        next_seq = self._next_sequence(BranchSequence.Kind.PICKUP, fy)
-        return f"PU/{fy}/{self.code}/{next_seq:05d}"
+        return self._next_number(
+            BranchSequence.Kind.PICKUP, fy, 'jobs.PickupRequest', 'pickup_number',
+            lambda sequence: f"PU/{fy}/{self.code}/{sequence:05d}",
+        )
 
     def get_next_purchase_order_number(self):
         """Generate a collision-safe purchase-order number within the financial year."""
         fy = self.get_current_financial_year()
-        next_seq = self._next_sequence(BranchSequence.Kind.PURCHASE_ORDER, fy)
-        return f"PO/{fy}/{self.code}/{next_seq:05d}"
+        return self._next_number(
+            BranchSequence.Kind.PURCHASE_ORDER, fy, 'suppliers.PurchaseOrder', 'po_number',
+            lambda sequence: f"PO/{fy}/{self.code}/{sequence:05d}",
+        )
 
     def get_next_credit_note_number(self):
         """Generate a collision-safe credit-note number within the financial year."""
         fy = self.get_current_financial_year()
-        next_seq = self._next_sequence(BranchSequence.Kind.CREDIT_NOTE, fy)
         code = re.sub(r'[^A-Za-z0-9]', '', self.code or 'BR')[:3].upper() or 'BR'
-        return f"CN{fy[2:4]}-{code}-{next_seq:05d}"
+        return self._next_number(
+            BranchSequence.Kind.CREDIT_NOTE, fy, 'billing.CreditNote', 'credit_note_number',
+            lambda sequence: f"CN{fy[2:4]}-{code}-{sequence:05d}",
+        )
 
 class BranchSequence(models.Model):
     """

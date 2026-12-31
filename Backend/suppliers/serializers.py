@@ -3,11 +3,12 @@ Supplier serializers.
 """
 
 from rest_framework import serializers
+from core.tenant_relations import TenantModelSerializer
 from suppliers.models import Supplier, PurchaseOrder, PurchaseOrderItem
 from decimal import Decimal
 
 
-class SupplierSerializer(serializers.ModelSerializer):
+class SupplierSerializer(TenantModelSerializer):
     """Full supplier serializer."""
     payment_terms_display = serializers.CharField(
         source='get_payment_terms_display', read_only=True
@@ -26,7 +27,7 @@ class SupplierSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
-class SupplierListSerializer(serializers.ModelSerializer):
+class SupplierListSerializer(TenantModelSerializer):
     """Lightweight supplier list serializer."""
     class Meta:
         model = Supplier
@@ -36,7 +37,7 @@ class SupplierListSerializer(serializers.ModelSerializer):
         ]
 
 
-class PurchaseOrderItemSerializer(serializers.ModelSerializer):
+class PurchaseOrderItemSerializer(TenantModelSerializer):
     """Serializer for PO items."""
     class Meta:
         model = PurchaseOrderItem
@@ -47,7 +48,7 @@ class PurchaseOrderItemSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'total_price']
 
 
-class PurchaseOrderSerializer(serializers.ModelSerializer):
+class PurchaseOrderSerializer(TenantModelSerializer):
     """Full PO serializer."""
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
@@ -67,7 +68,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'po_number', 'created_by', 'created_at', 'updated_at']
 
 
-class PurchaseOrderListSerializer(serializers.ModelSerializer):
+class PurchaseOrderListSerializer(TenantModelSerializer):
     """Lightweight PO list serializer."""
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
